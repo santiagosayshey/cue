@@ -325,3 +325,203 @@ func TestCoreSchemaConstraintsAndUpgradeFromMigration1(t *testing.T) {
 		})
 	}
 }
+
+func TestMetadataLayersMigrationUpgradeConstraintsAndCascade(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "cue.db")
+	backupDir := filepath.Join(tmpDir, "backups")
+	logger := slog.New(slog.DiscardHandler)
+
+	cueDB, err := database.OpenCue(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenCue() error: %v", err)
+	}
+	defer func() {
+		if closeErr := cueDB.Close(); closeErr != nil {
+			t.Errorf("cueDB.Close() error: %v", closeErr)
+		}
+	}()
+
+	// Step 1: Apply only migrations #1 and #2, then seed existing rows with foreign keys.
+	mig1Bytes, err := os.ReadFile(filepath.Join("migrations", "20261228143222_init.sql"))
+	if err != nil {
+		t.Fatalf("read migration 1: %v", err)
+	}
+	mig2Bytes, err := os.ReadFile(filepath.Join("migrations", "20261228155217_core_schema.sql"))
+	if err != nil {
+		t.Fatalf("read migration 2: %v", err)
+	}
+	v2FS := fstest.MapFS{
+		"migrations/20261228143222_init.sql":        &fstest.MapFile{Data: mig1Bytes},
+		"migrations/20261228155217_core_schema.sql": &fstest.MapFile{Data: mig2Bytes},
+	}
+	if err := database.MigrateFS(ctx, cueDB.Write, dbPath, backupDir, v2FS, logger); err != nil {
+		t.Fatalf("MigrateFS(v1+v2) error: %v", err)
+	}
+
+	gen := database.NewIDGenerator()
+	albID, _ := gen.NewAlbumID()
+	varID, _ := gen.NewAlbumVariantID()
+	sngID, _ := gen.NewSongID()
+	trkID, _ := gen.NewTrackID()
+	filID, _ := gen.NewMediaFileID()
+	now := database.NowTimestamp().String()
+
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO libraries (id, root_path, created_at, updated_at) VALUES ('music', '/media', ?, ?)`, now, now,
+	); err != nil {
+		t.Fatalf("seed library: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO albums (id, title, created_at, updated_at) VALUES (?, 'Doolittle', ?, ?)`, albID, now, now,
+	); err != nil {
+		t.Fatalf("seed album: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO album_variants (id, album_id, title, created_at, updated_at) VALUES (?, ?, 'Doolittle', ?, ?)`, varID, albID, now, now,
+	); err != nil {
+		t.Fatalf("seed variant: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO songs (id, title, created_at, updated_at) VALUES (?, 'Debaser', ?, ?)`, sngID, now, now,
+	); err != nil {
+		t.Fatalf("seed song: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO tracks (id, album_variant_id, song_id, title, disc_number, track_number, duration_ms, created_at, updated_at)
+		 VALUES (?, ?, ?, 'Debaser', 1, 1, 172000, ?, ?)`, trkID, varID, sngID, now, now,
+	); err != nil {
+		t.Fatalf("seed track: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO media_files (id, library_id, track_id, rel_path, size_bytes, mtime_ns, format, created_at, updated_at)
+		 VALUES (?, 'music', ?, 'debaser.flac', 1024, 123456, 'FLAC', ?, ?)`, filID, trkID, now, now,
+	); err != nil {
+		t.Fatalf("seed media_file: %v", err)
+	}
+
+	// Step 2: Upgrade to migration #3; verify pre-migration VACUUM INTO backup and preserved data.
+	if err := database.Migrate(ctx, cueDB.Write, dbPath, backupDir, logger); err != nil {
+		t.Fatalf("Migrate(upgrade #2 -> #3) error: %v", err)
+	}
+	backups := listBackupFiles(t, backupDir)
+	if len(backups) != 1 {
+		t.Fatalf("expected 1 VACUUM INTO backup on migration #2 -> #3 upgrade, got %d", len(backups))
+	}
+
+	var genresJSON string
+	if err := cueDB.Read.QueryRowContext(ctx, `SELECT genres_json FROM albums WHERE id = ?`, albID).Scan(&genresJSON); err != nil {
+		t.Fatalf("query upgraded album: %v", err)
+	}
+	if genresJSON != "[]" {
+		t.Errorf("upgraded album genres_json = %q, want []", genresJSON)
+	}
+
+	// Step 3: Verify foreign_keys is still enabled on Write pool after migration #3.
+	var fkEnabled int
+	if err := cueDB.Write.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fkEnabled); err != nil {
+		t.Fatalf("query PRAGMA foreign_keys: %v", err)
+	}
+	if fkEnabled != 1 {
+		t.Errorf("PRAGMA foreign_keys after migration = %d, want 1", fkEnabled)
+	}
+
+	// Step 4: Verify CHECK constraints on new columns and *_layers tables.
+	rejectCases := []struct {
+		name  string
+		query string
+		args  []any
+	}{
+		{
+			name:  "album release_year <= 0",
+			query: `UPDATE albums SET release_year = 0 WHERE id = ?`,
+			args:  []any{albID},
+		},
+		{
+			name:  "album invalid genres_json",
+			query: `UPDATE albums SET genres_json = 'not-json' WHERE id = ?`,
+			args:  []any{albID},
+		},
+		{
+			name:  "variant blank edition",
+			query: `UPDATE album_variants SET edition = '   ' WHERE id = ?`,
+			args:  []any{varID},
+		},
+		{
+			name:  "variant release_year <= 0",
+			query: `UPDATE album_variants SET release_year = -5 WHERE id = ?`,
+			args:  []any{varID},
+		},
+		{
+			name:  "track invalid genres_json",
+			query: `UPDATE tracks SET genres_json = '{bad' WHERE id = ?`,
+			args:  []any{trkID},
+		},
+		{
+			name:  "album_layers invalid json payload",
+			query: `INSERT INTO album_layers (album_id, source, payload, updated_at) VALUES (?, 'user', '{bad', ?)`,
+			args:  []any{albID, now},
+		},
+		{
+			name:  "album_layers blank source",
+			query: `INSERT INTO album_layers (album_id, source, payload, updated_at) VALUES (?, '  ', '{}', ?)`,
+			args:  []any{albID, now},
+		},
+		{
+			name:  "album_layers invalid timestamp",
+			query: `INSERT INTO album_layers (album_id, source, payload, updated_at) VALUES (?, 'user', '{}', '2026-01-01')`,
+			args:  []any{albID},
+		},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := cueDB.Write.ExecContext(ctx, tc.query, tc.args...); err == nil {
+				t.Errorf("%s: expected constraint error, got nil", tc.name)
+			}
+		})
+	}
+
+	// Step 5: Seed all four *_layers tables and verify ON DELETE CASCADE.
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO album_layers (album_id, source, payload, updated_at) VALUES (?, 'file', '{"title":"Doolittle"}', ?)`, albID, now,
+	); err != nil {
+		t.Fatalf("insert album_layers: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO album_variant_layers (album_variant_id, source, payload, updated_at) VALUES (?, 'file', '{"title":"Doolittle"}', ?)`, varID, now,
+	); err != nil {
+		t.Fatalf("insert album_variant_layers: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO song_layers (song_id, source, payload, updated_at) VALUES (?, 'file', '{"title":"Debaser"}', ?)`, sngID, now,
+	); err != nil {
+		t.Fatalf("insert song_layers: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO track_layers (track_id, source, payload, updated_at) VALUES (?, 'file', '{"title":"Debaser"}', ?)`, trkID, now,
+	); err != nil {
+		t.Fatalf("insert track_layers: %v", err)
+	}
+
+	// Deleting album cascades to album_layers, album_variants -> album_variant_layers, tracks -> track_layers.
+	if _, err := cueDB.Write.ExecContext(ctx, `DELETE FROM albums WHERE id = ?`, albID); err != nil {
+		t.Fatalf("delete album: %v", err)
+	}
+	// Now song is no longer referenced by any track; deleting song cascades to song_layers.
+	if _, err := cueDB.Write.ExecContext(ctx, `DELETE FROM songs WHERE id = ?`, sngID); err != nil {
+		t.Fatalf("delete song: %v", err)
+	}
+
+	for _, table := range []string{"album_layers", "album_variant_layers", "song_layers", "track_layers"} {
+		var count int
+		if err := cueDB.Read.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table).Scan(&count); err != nil {
+			t.Fatalf("count %s: %v", table, err)
+		}
+		if count != 0 {
+			t.Errorf("%s count after parent delete = %d, want 0 (ON DELETE CASCADE)", table, count)
+		}
+	}
+}

@@ -46,6 +46,9 @@ libraries:
 	if cfg.Log.Format != "text" {
 		t.Errorf("Log.Format = %q, want default %q", cfg.Log.Format, "text")
 	}
+	if len(cfg.Metadata.LayerPriority) != 2 || cfg.Metadata.LayerPriority[0] != "user" || cfg.Metadata.LayerPriority[1] != "file" {
+		t.Errorf("Metadata.LayerPriority = %v, want [user file]", cfg.Metadata.LayerPriority)
+	}
 	if len(cfg.Libraries) != 1 {
 		t.Fatalf("len(Libraries) = %d, want 1", len(cfg.Libraries))
 	}
@@ -258,6 +261,90 @@ server:
 			}
 			if got := cfg.Server.DocsEnabled(); got != tc.want {
 				t.Errorf("Server.DocsEnabled() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseMetadataLayerPriority(t *testing.T) {
+	t.Parallel()
+
+	t.Run("custom valid order", func(t *testing.T) {
+		t.Parallel()
+		raw := []byte(`
+data_dir: /var/lib/cue
+metadata:
+  layer_priority:
+    - user
+    - musicbrainz
+    - file
+`)
+		cfg, err := config.Parse(raw, func(string) (string, bool) { return "", false })
+		if err != nil {
+			t.Fatalf("Parse() unexpected error: %v", err)
+		}
+		want := []string{"user", "musicbrainz", "file"}
+		if len(cfg.Metadata.LayerPriority) != len(want) {
+			t.Fatalf("LayerPriority = %v, want %v", cfg.Metadata.LayerPriority, want)
+		}
+		for i := range want {
+			if cfg.Metadata.LayerPriority[i] != want[i] {
+				t.Errorf("LayerPriority[%d] = %q, want %q", i, cfg.Metadata.LayerPriority[i], want[i])
+			}
+		}
+	})
+
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "explicit empty list",
+			raw: `
+data_dir: /var/lib/cue
+metadata:
+  layer_priority: []
+`,
+		},
+		{
+			name: "blank entry",
+			raw: `
+data_dir: /var/lib/cue
+metadata:
+  layer_priority:
+    - user
+    - "   "
+`,
+		},
+		{
+			name: "whitespace in source name",
+			raw: `
+data_dir: /var/lib/cue
+metadata:
+  layer_priority:
+    - user
+    - "my source"
+`,
+		},
+		{
+			name: "duplicate entries",
+			raw: `
+data_dir: /var/lib/cue
+metadata:
+  layer_priority:
+    - user
+    - file
+    - user
+`,
+		},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := config.Parse([]byte(tc.raw), func(string) (string, bool) { return "", false })
+			if !errors.Is(err, config.ErrInvalidConfig) {
+				t.Errorf("Parse() error = %v, want ErrInvalidConfig", err)
 			}
 		})
 	}

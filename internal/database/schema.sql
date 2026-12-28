@@ -14,7 +14,9 @@ CREATE TABLE albums (
   id TEXT PRIMARY KEY CHECK (id GLOB 'alb_*' AND length(id) = 30),
   title TEXT NOT NULL CHECK (length(trim(title)) > 0),
   created_at TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??.???Z'),
-  updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z')
+  updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z'),
+  release_year INTEGER CHECK (release_year IS NULL OR release_year > 0),
+  genres_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(genres_json))
 ) STRICT;
 
 CREATE TABLE album_variants (
@@ -22,7 +24,9 @@ CREATE TABLE album_variants (
   album_id TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
   title TEXT NOT NULL CHECK (length(trim(title)) > 0),
   created_at TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??.???Z'),
-  updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z')
+  updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z'),
+  edition TEXT CHECK (edition IS NULL OR length(trim(edition)) > 0),
+  release_year INTEGER CHECK (release_year IS NULL OR release_year > 0)
 ) STRICT;
 
 CREATE INDEX idx_album_variants_album_id ON album_variants (album_id);
@@ -43,7 +47,8 @@ CREATE TABLE tracks (
   track_number INTEGER NOT NULL DEFAULT 0 CHECK (track_number >= 0),
   duration_ms INTEGER NOT NULL DEFAULT 0 CHECK (duration_ms >= 0),
   created_at TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??.???Z'),
-  updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z')
+  updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z'),
+  genres_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(genres_json))
 ) STRICT;
 
 CREATE INDEX idx_tracks_variant_order ON tracks (album_variant_id, disc_number, track_number);
@@ -67,3 +72,35 @@ CREATE TABLE media_files (
 ) STRICT;
 
 CREATE INDEX idx_media_files_track_id ON media_files (track_id);
+
+CREATE TABLE album_layers (
+  album_id TEXT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+  source TEXT NOT NULL CHECK (length(trim(source)) > 0),
+  payload TEXT NOT NULL CHECK (json_valid(payload)),
+  updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z'),
+  PRIMARY KEY (album_id, source)
+) STRICT;
+
+CREATE TABLE album_variant_layers (
+  album_variant_id TEXT NOT NULL REFERENCES album_variants(id) ON DELETE CASCADE,
+  source TEXT NOT NULL CHECK (length(trim(source)) > 0),
+  payload TEXT NOT NULL CHECK (json_valid(payload)),
+  updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z'),
+  PRIMARY KEY (album_variant_id, source)
+) STRICT;
+
+CREATE TABLE song_layers (
+  song_id TEXT NOT NULL REFERENCES songs(id) ON DELETE CASCADE,
+  source TEXT NOT NULL CHECK (length(trim(source)) > 0),
+  payload TEXT NOT NULL CHECK (json_valid(payload)),
+  updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z'),
+  PRIMARY KEY (song_id, source)
+) STRICT;
+
+CREATE TABLE track_layers (
+  track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  source TEXT NOT NULL CHECK (length(trim(source)) > 0),
+  payload TEXT NOT NULL CHECK (json_valid(payload)),
+  updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z'),
+  PRIMARY KEY (track_id, source)
+) STRICT;

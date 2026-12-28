@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"github.com/santiagosayshey/cue/internal/metadata"
 )
 
 var (
@@ -23,7 +25,13 @@ type Config struct {
 	Server    ServerConfig    `yaml:"server"`
 	DataDir   string          `yaml:"data_dir"`
 	Log       LogConfig       `yaml:"log"`
+	Metadata  MetadataConfig  `yaml:"metadata"`
 	Libraries []LibraryConfig `yaml:"libraries"`
+}
+
+// MetadataConfig controls metadata layer priority order.
+type MetadataConfig struct {
+	LayerPriority []string `yaml:"layer_priority"`
 }
 
 // ServerConfig controls HTTP server binding and interactive API docs.
@@ -146,6 +154,9 @@ func (c *Config) applyDefaults() {
 	if c.Log.Format == "" {
 		c.Log.Format = "text"
 	}
+	if c.Metadata.LayerPriority == nil {
+		c.Metadata.LayerPriority = metadata.DefaultLayerPriority()
+	}
 	for i := range c.Libraries {
 		if c.Libraries[i].Workers == 0 {
 			c.Libraries[i].Workers = 4
@@ -170,6 +181,9 @@ func (c Config) Validate() error {
 	case "text", "json":
 	default:
 		return fmt.Errorf("%w: unsupported log.format %q", ErrInvalidConfig, c.Log.Format)
+	}
+	if err := metadata.ValidatePriority(c.Metadata.LayerPriority); err != nil {
+		return fmt.Errorf("%w: metadata.layer_priority: %w", ErrInvalidConfig, err)
 	}
 
 	seen := make(map[string]struct{}, len(c.Libraries))
