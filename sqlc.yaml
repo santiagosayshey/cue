@@ -8,3 +8,16 @@ sql:
         package: "sqlcgen"
         out: "internal/database/sqlcgen"
         emit_empty_slices: true
+        overrides:
+          - column: "*.created_at"
+            go_type:
+              import: "github.com/santiagosayshey/cue/internal/database"
+              package: "database"
+              type: "Timestamp"
+          - column: "*.updated_at"
+            go_type:
+              import: "github.com/santiagosayshey/cue/internal/database"
+              package: "database"
+              type: "Timestamp"
+          - db_type: "boolean"
+            go_type: "bool"

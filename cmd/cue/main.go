@@ -20,6 +20,9 @@ import (
 	"github.com/santiagosayshey/cue/internal/config"
 	"github.com/santiagosayshey/cue/internal/database"
 	"github.com/santiagosayshey/cue/internal/jobs"
+	"github.com/santiagosayshey/cue/internal/scanner"
+	"github.com/santiagosayshey/cue/internal/streamer"
+	"github.com/santiagosayshey/cue/internal/writer"
 )
 
 const buildVersion = "0.1.0-dev"
@@ -78,8 +81,9 @@ func run(args []string, stdout io.Writer, stderr io.Writer) error {
 }
 
 func runOpenAPI(cmd openapiCmd, stdout io.Writer) error {
-	logger := slog.New(slog.DiscardHandler)
-	srv := api.New(logger, nil, nil)
+	srv := api.New(api.Deps{
+		Logger: slog.New(slog.DiscardHandler),
+	})
 	spec, err := srv.OpenAPIYAML()
 	if err != nil {
 		return err
@@ -104,9 +108,11 @@ func runServe(cmd serveCmd, logOut io.Writer) error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	scanner.CheckMounts(ctx, cfg.Libraries, logger)
+
 	cueDBPath := filepath.Join(cfg.DataDir, "cue.db")
 	backupDir := filepath.Join(cfg.DataDir, "backups")
-	cueDB, err := database.Open(ctx, cueDBPath)
+	cueDB, err := database.OpenCue(ctx, cueDBPath)
 	if err != nil {
 		return err
 	}
@@ -116,12 +122,31 @@ func runServe(cmd serveCmd, logOut io.Writer) error {
 		}
 	}()
 
-	if err := database.Migrate(ctx, cueDB, cueDBPath, backupDir, logger); err != nil {
+	if err := database.Migrate(ctx, cueDB.Write, cueDBPath, backupDir, logger); err != nil {
 		return err
 	}
 
+	sqlWriter := writer.New(cueDB.Write, database.NewIDGenerator(), 64)
+	sqlWriter.Start()
+	defer func() {
+		if closeErr := sqlWriter.Close(); closeErr != nil {
+			logger.ErrorContext(context.Background(), "close sqlite writer failed", slog.String("error", closeErr.Error()))
+		}
+	}()
+
+	libScanner := scanner.New(
+		scanner.NewTaglibReader(),
+		sqlWriter,
+		writer.NewFileStateReader(cueDB.Read),
+		logger,
+	)
+	scanRunner := jobs.ScanFunc(func(scanCtx context.Context) error {
+		_, scanErr := libScanner.ScanLibraries(scanCtx, cfg.Libraries)
+		return scanErr
+	})
+
 	jobsDBPath := filepath.Join(cfg.DataDir, "jobs.db")
-	queue, err := jobs.New(ctx, jobsDBPath, logger)
+	queue, err := jobs.New(ctx, jobsDBPath, scanRunner, logger)
 	if err != nil {
 		return err
 	}
@@ -137,16 +162,29 @@ func runServe(cmd serveCmd, logOut io.Writer) error {
 		}
 	}()
 
-	apiServer := api.New(logger, database.NewHealthChecker(cueDB), queue)
+	audioStreamer := streamer.New(streamer.NewSQLResolver(cueDB.Read), logger)
+	apiServer := api.New(api.Deps{
+		Logger:   logger,
+		DB:       database.NewHealthChecker(cueDB.Read),
+		Jobs:     queue,
+		Albums:   api.NewSQLAlbumStore(cueDB.Read),
+		Scans:    queue,
+		Streamer: audioStreamer,
+	})
+
+	return serveHTTP(ctx, cfg.Server.Addr, apiServer.Router(), logger)
+}
+
+func serveHTTP(ctx context.Context, addr string, handler http.Handler, logger *slog.Logger) error {
 	httpServer := &http.Server{
-		Addr:              cfg.Server.Addr,
-		Handler:           apiServer.Router(),
+		Addr:              addr,
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 
 	errCh := make(chan error, 1)
 	go func() {
-		logger.InfoContext(ctx, "server listening", slog.String("addr", cfg.Server.Addr))
+		logger.InfoContext(ctx, "server listening", slog.String("addr", addr))
 		if serveErr := httpServer.ListenAndServe(); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
 			errCh <- serveErr
 		}
@@ -155,8 +193,9 @@ func runServe(cmd serveCmd, logOut io.Writer) error {
 
 	select {
 	case <-ctx.Done():
-		logger.InfoContext(context.Background(), "server shutting down")
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownBase := context.WithoutCancel(ctx)
+		logger.InfoContext(shutdownBase, "server shutting down")
+		shutdownCtx, cancel := context.WithTimeout(shutdownBase, 10*time.Second)
 		defer cancel()
 		if err := httpServer.Shutdown(shutdownCtx); err != nil {
 			return fmt.Errorf("shutdown http server: %w", err)

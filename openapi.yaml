@@ -1,5 +1,30 @@
 components:
   schemas:
+    AlbumItem:
+      additionalProperties: false
+      properties:
+        id:
+          description: Prefixed album ULID.
+          examples:
+            - alb_01J00000000000000000000000
+          type: string
+        title:
+          description: Album title.
+          examples:
+            - Test Album
+          type: string
+        tracks:
+          description: Ordered tracks belonging to this album.
+          items:
+            $ref: "#/components/schemas/TrackItem"
+          type:
+            - array
+            - "null"
+      required:
+        - id
+        - title
+        - tracks
+      type: object
     ErrorDetail:
       additionalProperties: false
       properties:
@@ -77,6 +102,83 @@ components:
       required:
         - status
       type: object
+    ListAlbumsResponseBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/cue/schemas/ListAlbumsResponseBody.json
+          format: uri
+          readOnly: true
+          type: string
+        items:
+          description: Albums ordered by title and ID.
+          items:
+            $ref: "#/components/schemas/AlbumItem"
+          type:
+            - array
+            - "null"
+      required:
+        - items
+      type: object
+    TrackItem:
+      additionalProperties: false
+      properties:
+        disc_number:
+          description: 1-indexed disc number.
+          examples:
+            - 1
+          format: int64
+          type: integer
+        duration_ms:
+          description: Track duration in milliseconds.
+          examples:
+            - 1000
+          format: int64
+          type: integer
+        id:
+          description: Prefixed track ULID.
+          examples:
+            - trk_01J00000000000000000000000
+          type: string
+        title:
+          description: Track title.
+          examples:
+            - Silent Track
+          type: string
+        track_number:
+          description: Track number on disc (0 if unset).
+          examples:
+            - 1
+          format: int64
+          type: integer
+      required:
+        - id
+        - title
+        - disc_number
+        - track_number
+        - duration_ms
+      type: object
+    TriggerScanResponseBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/cue/schemas/TriggerScanResponseBody.json
+          format: uri
+          readOnly: true
+          type: string
+        job_id:
+          description: Enqueued River scan job identifier.
+          examples:
+            - 1
+          format: int64
+          type: integer
+      required:
+        - job_id
+      type: object
 info:
   title: cue API
   version: 0.1.0
@@ -102,3 +204,87 @@ paths:
       summary: Health check
       tags:
         - system
+  /api/cue/v1/albums:
+    get:
+      description: Returns canonical albums and their ordered tracks.
+      operationId: list-albums
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListAlbumsResponseBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: List albums
+      tags:
+        - library
+  /api/cue/v1/scans:
+    post:
+      description: Enqueues a background River job to scan all configured libraries.
+      operationId: trigger-scan
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriggerScanResponseBody"
+          description: Accepted
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Trigger library scan
+      tags:
+        - scans
+  /api/cue/v1/stream/{id}:
+    get:
+      description: Direct-plays a track's active read-only media file with HTTP byte-range support.
+      operationId: stream-track
+      parameters:
+        - description: Prefixed track ULID (trk_...).
+          in: path
+          name: id
+          required: true
+          schema:
+            examples:
+              - trk_01J00000000000000000000000
+            type: string
+        - description: Optional HTTP byte range header (for example bytes=0-511).
+          in: header
+          name: Range
+          schema:
+            examples:
+              - bytes=0-511
+            type: string
+      responses:
+        "200":
+          content:
+            audio/*:
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+          description: Full audio stream.
+        "206":
+          content:
+            audio/*:
+              schema:
+                contentMediaType: application/octet-stream
+                format: binary
+                type: string
+          description: Partial audio byte range.
+        "404":
+          description: Track or active media file not found.
+        "416":
+          description: Requested byte range not satisfiable.
+      summary: Stream track audio
+      tags:
+        - streaming
