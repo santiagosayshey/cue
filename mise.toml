@@ -1,0 +1,6 @@
+[tools]
+go = "1.26.12"
+golangci-lint = "2.16.0"
+sqlc = "1.32.0"
+atlas = "1.4.0"
+just = "1.60.0"
