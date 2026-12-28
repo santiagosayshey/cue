@@ -1,0 +1,31 @@
+# Binaries and build output
+/cue
+/bin/
+/dist/
+*.exe
+*.out
+*.test
+
+# Local config and secrets
+config.yaml
+.env
+.env.*
+
+# SQLite databases
+*.db
+*.db-wal
+*.db-shm
+
+# OS and editor cruft
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Personal coding-agent dotfiles (managed outside the repo)
+AGENTS.md
+CLAUDE.md
+.agents/
+.claude/
+.notes/
+scratch/
