@@ -28,12 +28,13 @@ type TrackStreamer interface {
 
 // Deps bundles all dependencies injected into Server.
 type Deps struct {
-	Logger   *slog.Logger
-	DB       HealthChecker
-	Jobs     HealthChecker
-	Albums   AlbumStore
-	Scans    ScanEnqueuer
-	Streamer TrackStreamer
+	Logger      *slog.Logger
+	DB          HealthChecker
+	Jobs        HealthChecker
+	Albums      AlbumStore
+	Scans       ScanEnqueuer
+	Streamer    TrackStreamer
+	DocsEnabled bool
 }
 
 // HealthResponse is the JSON response for GET /api/cue/health.
@@ -78,8 +79,11 @@ func New(deps Deps) *Server {
 
 	router := chi.NewRouter()
 	cfg := huma.DefaultConfig("cue API", "0.1.0")
+	cfg.OpenAPIPath = "/api/cue/openapi"
 	cfg.DocsPath = ""
-	cfg.OpenAPIPath = ""
+	if deps.DocsEnabled {
+		cfg.DocsPath = "/api/cue/docs"
+	}
 	cfg.SchemasPath = "/api/cue/schemas"
 
 	humaAPI := humachi.New(router, cfg)

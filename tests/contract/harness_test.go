@@ -47,8 +47,27 @@ type testEnv struct {
 	Logs      *syncBuffer
 }
 
-func newTestEnv(t *testing.T) *testEnv {
+type testEnvConfig struct {
+	docsEnabled bool
+}
+
+type testEnvOption func(*testEnvConfig)
+
+func withDocs(enabled bool) testEnvOption {
+	return func(cfg *testEnvConfig) {
+		cfg.docsEnabled = enabled
+	}
+}
+
+func newTestEnv(t *testing.T, opts ...testEnvOption) *testEnv {
 	t.Helper()
+
+	envCfg := testEnvConfig{
+		docsEnabled: (config.ServerConfig{}).DocsEnabled(),
+	}
+	for _, opt := range opts {
+		opt(&envCfg)
+	}
 
 	ctx := context.Background()
 	dataDir := t.TempDir()
@@ -101,12 +120,13 @@ func newTestEnv(t *testing.T) *testEnv {
 
 	audioStreamer := streamer.New(streamer.NewSQLResolver(cueDB.Read), logger)
 	apiServer := api.New(api.Deps{
-		Logger:   logger,
-		DB:       database.NewHealthChecker(cueDB.Read),
-		Jobs:     queue,
-		Albums:   api.NewSQLAlbumStore(cueDB.Read),
-		Scans:    queue,
-		Streamer: audioStreamer,
+		Logger:      logger,
+		DB:          database.NewHealthChecker(cueDB.Read),
+		Jobs:        queue,
+		Albums:      api.NewSQLAlbumStore(cueDB.Read),
+		Scans:       queue,
+		Streamer:    audioStreamer,
+		DocsEnabled: envCfg.docsEnabled,
 	})
 	httpServer := httptest.NewServer(apiServer.Router())
 

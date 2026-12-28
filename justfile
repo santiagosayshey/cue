@@ -4,6 +4,12 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 build:
     CGO_ENABLED=0 go build ./...
 
+# Build to dist/cue and run locally using dist/config.yaml
+dev:
+    mkdir -p dist
+    CGO_ENABLED=0 go build -o dist/cue ./cmd/cue
+    ./dist/cue serve --config dist/config.yaml
+
 # Run all unit and contract tests with race detection
 test:
     go test -race ./...

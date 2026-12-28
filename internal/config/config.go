@@ -26,9 +26,18 @@ type Config struct {
 	Libraries []LibraryConfig `yaml:"libraries"`
 }
 
-// ServerConfig controls HTTP server binding.
+// ServerConfig controls HTTP server binding and interactive API docs.
 type ServerConfig struct {
 	Addr string `yaml:"addr"`
+	Docs *bool  `yaml:"docs"`
+}
+
+// DocsEnabled reports whether interactive API docs are enabled (defaults to true).
+func (s ServerConfig) DocsEnabled() bool {
+	if s.Docs == nil {
+		return true
+	}
+	return *s.Docs
 }
 
 // LogConfig controls structured log output.

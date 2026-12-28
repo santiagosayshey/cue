@@ -164,12 +164,13 @@ func runServe(cmd serveCmd, logOut io.Writer) error {
 
 	audioStreamer := streamer.New(streamer.NewSQLResolver(cueDB.Read), logger)
 	apiServer := api.New(api.Deps{
-		Logger:   logger,
-		DB:       database.NewHealthChecker(cueDB.Read),
-		Jobs:     queue,
-		Albums:   api.NewSQLAlbumStore(cueDB.Read),
-		Scans:    queue,
-		Streamer: audioStreamer,
+		Logger:      logger,
+		DB:          database.NewHealthChecker(cueDB.Read),
+		Jobs:        queue,
+		Albums:      api.NewSQLAlbumStore(cueDB.Read),
+		Scans:       queue,
+		Streamer:    audioStreamer,
+		DocsEnabled: cfg.Server.DocsEnabled(),
 	})
 
 	return serveHTTP(ctx, cfg.Server.Addr, apiServer.Router(), logger)
