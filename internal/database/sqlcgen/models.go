@@ -4,7 +4,70 @@
 
 package sqlcgen
 
+import (
+	"database/sql"
+
+	database "github.com/santiagosayshey/cue/internal/database"
+)
+
+type Album struct {
+	ID        string
+	Title     string
+	CreatedAt database.Timestamp
+	UpdatedAt database.Timestamp
+}
+
+type AlbumVariant struct {
+	ID        string
+	AlbumID   string
+	Title     string
+	CreatedAt database.Timestamp
+	UpdatedAt database.Timestamp
+}
+
 type AppMetum struct {
 	Key   string
 	Value string
+}
+
+type Library struct {
+	ID        string
+	RootPath  string
+	CreatedAt database.Timestamp
+	UpdatedAt database.Timestamp
+}
+
+type MediaFile struct {
+	ID         string
+	LibraryID  string
+	TrackID    sql.NullString
+	RelPath    string
+	SizeBytes  int64
+	MtimeNs    int64
+	Format     string
+	Bitrate    int64
+	SampleRate int64
+	BitDepth   int64
+	Channels   int64
+	CreatedAt  database.Timestamp
+	UpdatedAt  database.Timestamp
+}
+
+type Song struct {
+	ID        string
+	Title     string
+	CreatedAt database.Timestamp
+	UpdatedAt database.Timestamp
+}
+
+type Track struct {
+	ID             string
+	AlbumVariantID string
+	SongID         string
+	Title          string
+	DiscNumber     int64
+	TrackNumber    int64
+	DurationMs     int64
+	CreatedAt      database.Timestamp
+	UpdatedAt      database.Timestamp
 }

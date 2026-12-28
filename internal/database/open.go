@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -10,9 +11,60 @@ import (
 	"strings"
 
 	_ "modernc.org/sqlite"
-
-	"github.com/santiagosayshey/cue/internal/database/sqlcgen"
 )
+
+const defaultReadMaxOpenConns = 4
+
+// DB holds split read and write connection pools for cue.db.
+// Write is capped at one connection for the single SQLite writer goroutine.
+// Read is pooled and enforces PRAGMA query_only = ON.
+type DB struct {
+	Read  *sql.DB
+	Write *sql.DB
+}
+
+// Close closes both Read and Write pools.
+func (d *DB) Close() error {
+	if d == nil {
+		return nil
+	}
+	var readErr error
+	if d.Read != nil {
+		readErr = d.Read.Close()
+	}
+	var writeErr error
+	if d.Write != nil {
+		writeErr = d.Write.Close()
+	}
+	return errors.Join(readErr, writeErr)
+}
+
+// OpenCue opens cue.db with split Write (MaxOpenConns=1) and Read (MaxOpenConns=4, query_only=1) pools.
+func OpenCue(ctx context.Context, path string) (*DB, error) {
+	cleanPath := filepath.Clean(path)
+	writeDB, err := Open(ctx, cleanPath)
+	if err != nil {
+		return nil, err
+	}
+
+	readDB, err := sql.Open("sqlite", buildReadDSN(cleanPath))
+	if err != nil {
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("open sqlite read pool %q: %w", cleanPath, err)
+	}
+	readDB.SetMaxOpenConns(defaultReadMaxOpenConns)
+
+	if err := readDB.PingContext(ctx); err != nil {
+		_ = readDB.Close()
+		_ = writeDB.Close()
+		return nil, fmt.Errorf("ping sqlite read pool %q: %w", cleanPath, err)
+	}
+
+	return &DB{
+		Read:  readDB,
+		Write: writeDB,
+	}, nil
+}
 
 // Open opens a SQLite database via modernc.org/sqlite with WAL mode, foreign keys,
 // busy_timeout, and synchronous=NORMAL configured per connection.
@@ -43,6 +95,18 @@ func buildDSN(path string) string {
 	q.Add("_pragma", "foreign_keys(ON)")
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "synchronous(NORMAL)")
+	return formatSQLiteDSN(path, q)
+}
+
+func buildReadDSN(path string) string {
+	q := url.Values{}
+	q.Add("_pragma", "foreign_keys(ON)")
+	q.Add("_pragma", "busy_timeout(5000)")
+	q.Add("_pragma", "query_only(1)")
+	return formatSQLiteDSN(path, q)
+}
+
+func formatSQLiteDSN(path string, q url.Values) string {
 	escaped := strings.NewReplacer(
 		"%", "%25",
 		"?", "%3F",
@@ -51,20 +115,20 @@ func buildDSN(path string) string {
 	return fmt.Sprintf("file:%s?%s", escaped, q.Encode())
 }
 
-// HealthChecker verifies cue.db responsiveness via generated sqlc queries.
+// HealthChecker verifies cue.db responsiveness.
 type HealthChecker struct {
-	queries *sqlcgen.Queries
+	db *sql.DB
 }
 
 // NewHealthChecker constructs a HealthChecker backed by cue.db.
 func NewHealthChecker(db *sql.DB) *HealthChecker {
-	return &HealthChecker{queries: sqlcgen.New(db)}
+	return &HealthChecker{db: db}
 }
 
 // Ping executes a lightweight query against cue.db.
 func (h *HealthChecker) Ping(ctx context.Context) error {
-	_, err := h.queries.Ping(ctx)
-	if err != nil {
+	var ok int
+	if err := h.db.QueryRowContext(ctx, `SELECT 1`).Scan(&ok); err != nil {
 		return fmt.Errorf("cue.db ping: %w", err)
 	}
 	return nil
