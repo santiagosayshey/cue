@@ -1,0 +1,130 @@
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    # Strict DI and package boundaries
+    - gochecknoglobals
+    - gochecknoinits
+    - depguard
+
+    # Logging discipline
+    - forbidigo
+    - sloglint
+
+    # Bugs, leaks, and correctness
+    - bodyclose
+    - contextcheck
+    - errcheck
+    - errorlint
+    - exhaustive
+    - gosec
+    - govet
+    - misspell
+    - nilerr
+    - noctx
+    - rowserrcheck
+    - sqlclosecheck
+    - staticcheck
+    - unused
+
+    # Light complexity guardrails (excluded in tests)
+    - cyclop
+    - nestif
+
+  settings:
+    cyclop:
+      max-complexity: 18
+
+    nestif:
+      min-complexity: 5
+
+    govet:
+      enable-all: true
+      disable:
+        - fieldalignment
+        - shadow
+
+    exhaustive:
+      default-signifies-exhaustive: true
+
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: '^fmt\.Print.*$'
+          msg: "use injected *slog.Logger or explicit io.Writer instead of fmt.Print*"
+        - pattern: '^log\.(Print|Printf|Println|Fatal|Fatalf|Fatalln|Panic|Panicf|Panicln)$'
+          msg: "use injected *slog.Logger instead of stdlib log"
+        - pattern: '^slog\.(Debug|Info|Warn|Error|Log|LogAttrs|With|Default|SetDefault)(Context)?$'
+          msg: "use injected *slog.Logger instead of global slog functions"
+
+    sloglint:
+      no-mixed-args: true
+      no-global: all
+      context: all
+      static-msg: true
+      key-naming-case: snake
+
+    depguard:
+      rules:
+        global:
+          deny:
+            - pkg: "github.com/mattn/go-sqlite3"
+              desc: "use pure-Go modernc.org/sqlite instead of CGO mattn/go-sqlite3"
+            - pkg: "log$"
+              desc: "use injected log/slog instead of stdlib log"
+        config-domain:
+          files:
+            - "**/internal/config/**"
+          deny:
+            - pkg: "net/http"
+              desc: "config package must not depend on HTTP transport"
+            - pkg: "database/sql"
+              desc: "config package must not depend on SQL"
+        scanner-domain:
+          files:
+            - "**/internal/scanner/**"
+          deny:
+            - pkg: "net/http"
+              desc: "scanner package must not depend on HTTP transport"
+            - pkg: "database/sql"
+              desc: "scanner package must not depend on SQL"
+        contract-tests:
+          files:
+            - "**/tests/contract/**"
+          deny:
+            - pkg: "github.com/santiagosayshey/cue/internal/database/sqlcgen"
+              desc: "contract tests must stay black-box and avoid internal sqlc queries"
+
+  exclusions:
+    generated: lax
+    rules:
+      - path: '_test\.go$'
+        linters:
+          - cyclop
+          - nestif
+          - gosec
+      - linters:
+          - gochecknoglobals
+        source: '(embed\.FS|errors\.New\()'
+      - path: 'internal/database/sqlcgen/'
+        linters:
+          - all
+
+formatters:
+  enable:
+    - gofmt
+    - gci
+  settings:
+    gci:
+      sections:
+        - standard
+        - default
+        - prefix(github.com/santiagosayshey/cue)
+  exclusions:
+    generated: lax
+    paths:
+      - 'internal/database/sqlcgen'
