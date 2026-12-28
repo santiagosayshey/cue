@@ -30,3 +30,4 @@ check: build lint test
     atlas migrate validate --env local
     go run ./cmd/cue openapi --out openapi.yaml
     git diff --exit-code
+    test -z "$(git status --porcelain internal/database/sqlcgen openapi.yaml)"

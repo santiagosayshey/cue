@@ -5,11 +5,65 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/santiagosayshey/cue/internal/database"
 )
+
+func TestOpenConfiguresPRAGMAsAndEscapesSpecialPathChars(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "dir#with?special%chars", "cue.db")
+
+	db, err := database.Open(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("Open(%q) unexpected error: %v", dbPath, err)
+	}
+	defer func() {
+		if closeErr := db.Close(); closeErr != nil {
+			t.Errorf("db.Close() error: %v", closeErr)
+		}
+	}()
+
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("expected sqlite file at literal path %q: %v", dbPath, err)
+	}
+
+	var journalMode string
+	if err := db.QueryRowContext(ctx, `PRAGMA journal_mode`).Scan(&journalMode); err != nil {
+		t.Fatalf("query journal_mode: %v", err)
+	}
+	if strings.ToLower(journalMode) != "wal" {
+		t.Errorf("PRAGMA journal_mode = %q, want %q", journalMode, "wal")
+	}
+
+	var foreignKeys int
+	if err := db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&foreignKeys); err != nil {
+		t.Fatalf("query foreign_keys: %v", err)
+	}
+	if foreignKeys != 1 {
+		t.Errorf("PRAGMA foreign_keys = %d, want 1", foreignKeys)
+	}
+
+	var busyTimeout int
+	if err := db.QueryRowContext(ctx, `PRAGMA busy_timeout`).Scan(&busyTimeout); err != nil {
+		t.Fatalf("query busy_timeout: %v", err)
+	}
+	if busyTimeout != 5000 {
+		t.Errorf("PRAGMA busy_timeout = %d, want 5000", busyTimeout)
+	}
+
+	var synchronous int
+	if err := db.QueryRowContext(ctx, `PRAGMA synchronous`).Scan(&synchronous); err != nil {
+		t.Fatalf("query synchronous: %v", err)
+	}
+	if synchronous != 1 {
+		t.Errorf("PRAGMA synchronous = %d, want 1 (NORMAL)", synchronous)
+	}
+}
 
 func TestMigrateFreshIdempotentAndPreMigrationBackup(t *testing.T) {
 	t.Parallel()

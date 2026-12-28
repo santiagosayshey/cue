@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	_ "modernc.org/sqlite"
 
@@ -42,12 +43,12 @@ func buildDSN(path string) string {
 	q.Add("_pragma", "foreign_keys(ON)")
 	q.Add("_pragma", "busy_timeout(5000)")
 	q.Add("_pragma", "synchronous(NORMAL)")
-	u := url.URL{
-		Scheme:   "file",
-		Opaque:   filepath.ToSlash(path),
-		RawQuery: q.Encode(),
-	}
-	return u.String()
+	escaped := strings.NewReplacer(
+		"%", "%25",
+		"?", "%3F",
+		"#", "%23",
+	).Replace(filepath.ToSlash(path))
+	return fmt.Sprintf("file:%s?%s", escaped, q.Encode())
 }
 
 // HealthChecker verifies cue.db responsiveness via generated sqlc queries.

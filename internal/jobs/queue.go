@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -104,12 +105,9 @@ func (q *Queue) Close(ctx context.Context) error {
 		}
 		q.started = false
 	}
-	closeErr := q.db.Close()
-	if stopErr != nil {
-		return stopErr
+	var closeErr error
+	if err := q.db.Close(); err != nil {
+		closeErr = fmt.Errorf("close jobs.db: %w", err)
 	}
-	if closeErr != nil {
-		return fmt.Errorf("close jobs.db: %w", closeErr)
-	}
-	return nil
+	return errors.Join(stopErr, closeErr)
 }

@@ -53,23 +53,35 @@ func Load(path string, lookupEnv func(string) (string, bool)) (Config, error) {
 	return Parse(raw, lookupEnv)
 }
 
-// Parse expands strict ${ENV_VAR} placeholders, decodes YAML with KnownFields(true),
-// applies defaults, and validates the resulting configuration.
+// Parse decodes YAML into a node tree, expands strict ${ENV_VAR} placeholders on
+// string scalar values only, decodes with KnownFields(true), applies defaults,
+// and validates the resulting configuration.
 func Parse(raw []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 	if lookupEnv == nil {
 		lookupEnv = os.LookupEnv
 	}
 
-	expanded, err := expandEnvStrict(string(raw), lookupEnv)
-	if err != nil {
-		return Config{}, err
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return Config{}, fmt.Errorf("parse config yaml: %w", err)
 	}
 
 	var cfg Config
-	dec := yaml.NewDecoder(bytes.NewReader([]byte(expanded)))
-	dec.KnownFields(true)
-	if err := dec.Decode(&cfg); err != nil {
-		return Config{}, fmt.Errorf("decode config yaml: %w", err)
+	if doc.Kind != 0 {
+		if err := expandNodeEnv(&doc, lookupEnv); err != nil {
+			return Config{}, err
+		}
+
+		encoded, err := yaml.Marshal(&doc)
+		if err != nil {
+			return Config{}, fmt.Errorf("re-encode expanded config yaml: %w", err)
+		}
+
+		dec := yaml.NewDecoder(bytes.NewReader(encoded))
+		dec.KnownFields(true)
+		if err := dec.Decode(&cfg); err != nil {
+			return Config{}, fmt.Errorf("decode config yaml: %w", err)
+		}
 	}
 
 	cfg.applyDefaults()
@@ -77,6 +89,42 @@ func Parse(raw []byte, lookupEnv func(string) (string, bool)) (Config, error) {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+func expandNodeEnv(node *yaml.Node, lookupEnv func(string) (string, bool)) error {
+	if node == nil {
+		return nil
+	}
+
+	switch node.Kind {
+	case yaml.DocumentNode, yaml.SequenceNode:
+		for _, child := range node.Content {
+			if err := expandNodeEnv(child, lookupEnv); err != nil {
+				return err
+			}
+		}
+	case yaml.MappingNode:
+		for i := 1; i < len(node.Content); i += 2 {
+			if err := expandNodeEnv(node.Content[i], lookupEnv); err != nil {
+				return err
+			}
+		}
+	case yaml.ScalarNode:
+		if node.Tag != "!!str" && node.Tag != "" {
+			return nil
+		}
+		expanded, err := expandEnvStrict(node.Value, lookupEnv)
+		if err != nil {
+			return err
+		}
+		if expanded != node.Value {
+			node.Value = expanded
+			node.Style = 0
+		}
+	case yaml.AliasNode:
+		return nil
+	}
+	return nil
 }
 
 func (c *Config) applyDefaults() {

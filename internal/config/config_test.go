@@ -84,6 +84,62 @@ data_dir: ${MISSING_DATA_DIR}
 	}
 }
 
+func TestParseIgnoresEnvPlaceholdersInComments(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+# data_dir: ${MISSING_COMMENTED_VAR}
+data_dir: /var/lib/cue # inline comment ${ALSO_MISSING}
+# libraries:
+#   - name: ${UNSET_LIB}
+`)
+
+	cfg, err := config.Parse(raw, func(string) (string, bool) { return "", false })
+	if err != nil {
+		t.Fatalf("Parse() unexpected error for commented placeholder: %v", err)
+	}
+	if cfg.DataDir != "/var/lib/cue" {
+		t.Errorf("DataDir = %q, want %q", cfg.DataDir, "/var/lib/cue")
+	}
+}
+
+func TestParsePreservesYAMLSpecialCharsInEnvValues(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+data_dir: ${CUE_DATA_DIR}
+libraries:
+  - name: ${CUE_LIB_NAME}
+    path: ${CUE_LIB_PATH}
+`)
+
+	trickyName := "key: value # comment 'single' \"double\"\nline2: injected"
+	trickyPath := "/mnt/music: # 'quoted' \"dir\""
+	env := map[string]string{
+		"CUE_DATA_DIR": "/var/lib/cue",
+		"CUE_LIB_NAME": trickyName,
+		"CUE_LIB_PATH": trickyPath,
+	}
+	lookup := func(key string) (string, bool) {
+		v, ok := env[key]
+		return v, ok
+	}
+
+	cfg, err := config.Parse(raw, lookup)
+	if err != nil {
+		t.Fatalf("Parse() unexpected error for special-char env value: %v", err)
+	}
+	if len(cfg.Libraries) != 1 {
+		t.Fatalf("len(Libraries) = %d, want 1", len(cfg.Libraries))
+	}
+	if cfg.Libraries[0].Name != trickyName {
+		t.Errorf("Libraries[0].Name = %q, want %q", cfg.Libraries[0].Name, trickyName)
+	}
+	if cfg.Libraries[0].Path != trickyPath {
+		t.Errorf("Libraries[0].Path = %q, want %q", cfg.Libraries[0].Path, trickyPath)
+	}
+}
+
 func TestValidateRules(t *testing.T) {
 	t.Parallel()
 
