@@ -1,0 +1,155 @@
+package config_test
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/santiagosayshey/cue/internal/config"
+)
+
+func TestParseValidWithEnvExpansionAndDefaults(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+data_dir: ${CUE_DATA_DIR}
+libraries:
+  - name: main
+    path: ${CUE_MEDIA_DIR}/music
+`)
+
+	env := map[string]string{
+		"CUE_DATA_DIR":  "/var/lib/cue",
+		"CUE_MEDIA_DIR": "/mnt/nas",
+	}
+	lookup := func(key string) (string, bool) {
+		v, ok := env[key]
+		return v, ok
+	}
+
+	cfg, err := config.Parse(raw, lookup)
+	if err != nil {
+		t.Fatalf("Parse() unexpected error: %v", err)
+	}
+
+	if cfg.DataDir != "/var/lib/cue" {
+		t.Errorf("DataDir = %q, want %q", cfg.DataDir, "/var/lib/cue")
+	}
+	if cfg.Server.Addr != ":8080" {
+		t.Errorf("Server.Addr = %q, want default %q", cfg.Server.Addr, ":8080")
+	}
+	if cfg.Log.Level != "info" {
+		t.Errorf("Log.Level = %q, want default %q", cfg.Log.Level, "info")
+	}
+	if cfg.Log.Format != "text" {
+		t.Errorf("Log.Format = %q, want default %q", cfg.Log.Format, "text")
+	}
+	if len(cfg.Libraries) != 1 {
+		t.Fatalf("len(Libraries) = %d, want 1", len(cfg.Libraries))
+	}
+	if cfg.Libraries[0].Path != "/mnt/nas/music" {
+		t.Errorf("Libraries[0].Path = %q, want %q", cfg.Libraries[0].Path, "/mnt/nas/music")
+	}
+	if cfg.Libraries[0].Workers != 4 {
+		t.Errorf("Libraries[0].Workers = %d, want default 4", cfg.Libraries[0].Workers)
+	}
+}
+
+func TestParseRejectsUnknownYAMLFields(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+data_dir: /var/lib/cue
+unknown_top_level: true
+`)
+
+	_, err := config.Parse(raw, func(string) (string, bool) { return "", false })
+	if err == nil {
+		t.Fatal("Parse() expected error for unknown YAML key, got nil")
+	}
+}
+
+func TestParseFailsOnMissingEnvVar(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+data_dir: ${MISSING_DATA_DIR}
+`)
+
+	_, err := config.Parse(raw, func(string) (string, bool) { return "", false })
+	if err == nil {
+		t.Fatal("Parse() expected error for missing env var, got nil")
+	}
+	if !errors.Is(err, config.ErrMissingEnvVar) {
+		t.Errorf("Parse() error = %v, want errors.Is(_, config.ErrMissingEnvVar)", err)
+	}
+}
+
+func TestValidateRules(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		cfg  config.Config
+	}{
+		{
+			name: "missing data_dir",
+			cfg: config.Config{
+				Server: config.ServerConfig{Addr: ":8080"},
+				Log:    config.LogConfig{Level: "info", Format: "text"},
+			},
+		},
+		{
+			name: "invalid log level",
+			cfg: config.Config{
+				DataDir: "/tmp/cue",
+				Server:  config.ServerConfig{Addr: ":8080"},
+				Log:     config.LogConfig{Level: "verbose", Format: "text"},
+			},
+		},
+		{
+			name: "invalid log format",
+			cfg: config.Config{
+				DataDir: "/tmp/cue",
+				Server:  config.ServerConfig{Addr: ":8080"},
+				Log:     config.LogConfig{Level: "info", Format: "xml"},
+			},
+		},
+		{
+			name: "duplicate library names",
+			cfg: config.Config{
+				DataDir: "/tmp/cue",
+				Server:  config.ServerConfig{Addr: ":8080"},
+				Log:     config.LogConfig{Level: "info", Format: "text"},
+				Libraries: []config.LibraryConfig{
+					{Name: "main", Path: "/music/a", Workers: 2},
+					{Name: "main", Path: "/music/b", Workers: 2},
+				},
+			},
+		},
+		{
+			name: "negative library workers",
+			cfg: config.Config{
+				DataDir: "/tmp/cue",
+				Server:  config.ServerConfig{Addr: ":8080"},
+				Log:     config.LogConfig{Level: "info", Format: "text"},
+				Libraries: []config.LibraryConfig{
+					{Name: "main", Path: "/music/a", Workers: -1},
+				},
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			err := tc.cfg.Validate()
+			if err == nil {
+				t.Fatalf("Validate() expected error for %s, got nil", tc.name)
+			}
+			if !errors.Is(err, config.ErrInvalidConfig) {
+				t.Errorf("Validate() error = %v, want errors.Is(_, config.ErrInvalidConfig)", err)
+			}
+		})
+	}
+}
