@@ -140,7 +140,7 @@ func (s *Streamer) ServeTrack(w http.ResponseWriter, r *http.Request, trackID st
 	defer func() { _ = file.Close() }()
 
 	stat, err := file.Stat()
-	if err != nil || stat.IsDir() {
+	if err != nil || !stat.Mode().IsRegular() {
 		http.NotFound(w, r)
 		return
 	}
@@ -152,12 +152,11 @@ func (s *Streamer) ServeTrack(w http.ResponseWriter, r *http.Request, trackID st
 // ResolveSafePath verifies relPath resolves strictly inside rootPath, blocking
 // parent directory traversal, absolute paths, and symlink escapes.
 func ResolveSafePath(rootPath string, relPath string) (string, error) {
-	trimmed := strings.TrimSpace(relPath)
-	if trimmed == "" || filepath.IsAbs(trimmed) || strings.HasPrefix(trimmed, "/") {
+	if strings.TrimSpace(relPath) == "" || filepath.IsAbs(relPath) || strings.HasPrefix(relPath, "/") {
 		return "", ErrPathTraversal
 	}
 
-	cleanRel := filepath.Clean(filepath.FromSlash(trimmed))
+	cleanRel := filepath.Clean(filepath.FromSlash(relPath))
 	if cleanRel == "." || cleanRel == ".." || strings.HasPrefix(cleanRel, ".."+string(filepath.Separator)) {
 		return "", ErrPathTraversal
 	}

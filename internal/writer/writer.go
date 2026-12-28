@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"path"
 	"path/filepath"
 	"strings"
@@ -30,7 +29,6 @@ type writeOp struct {
 type Writer struct {
 	writeDB *sql.DB
 	ids     *database.IDGenerator
-	logger  *slog.Logger
 
 	ch        chan writeOp
 	stopping  chan struct{}
@@ -38,19 +36,19 @@ type Writer struct {
 	startOnce sync.Once
 	closeOnce sync.Once
 
-	mu     sync.RWMutex
-	closed bool
+	mu      sync.RWMutex
+	started bool
+	closed  bool
 }
 
 // New constructs a single-goroutine SQLite writer backed by writeDB.
-func New(writeDB *sql.DB, ids *database.IDGenerator, logger *slog.Logger, bufferSize int) *Writer {
+func New(writeDB *sql.DB, ids *database.IDGenerator, bufferSize int) *Writer {
 	if bufferSize < 1 {
 		bufferSize = 32
 	}
 	return &Writer{
 		writeDB:  writeDB,
 		ids:      ids,
-		logger:   logger,
 		ch:       make(chan writeOp, bufferSize),
 		stopping: make(chan struct{}),
 		done:     make(chan struct{}),
@@ -60,6 +58,13 @@ func New(writeDB *sql.DB, ids *database.IDGenerator, logger *slog.Logger, buffer
 // Start spawns the single SQLite writer goroutine.
 func (w *Writer) Start() {
 	w.startOnce.Do(func() {
+		w.mu.Lock()
+		if w.closed {
+			w.mu.Unlock()
+			return
+		}
+		w.started = true
+		w.mu.Unlock()
 		go w.loop()
 	})
 }
@@ -70,9 +75,12 @@ func (w *Writer) Close() error {
 		close(w.stopping)
 		w.mu.Lock()
 		w.closed = true
+		wait := w.started
 		close(w.ch)
 		w.mu.Unlock()
-		<-w.done
+		if wait {
+			<-w.done
+		}
 	})
 	return nil
 }

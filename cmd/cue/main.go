@@ -126,7 +126,7 @@ func runServe(cmd serveCmd, logOut io.Writer) error {
 		return err
 	}
 
-	sqlWriter := writer.New(cueDB.Write, database.NewIDGenerator(), logger, 64)
+	sqlWriter := writer.New(cueDB.Write, database.NewIDGenerator(), 64)
 	sqlWriter.Start()
 	defer func() {
 		if closeErr := sqlWriter.Close(); closeErr != nil {

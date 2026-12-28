@@ -10,6 +10,7 @@ import (
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/riverdriver/riversqlite"
 	"github.com/riverqueue/river/rivermigrate"
+	"github.com/riverqueue/river/rivertype"
 
 	"github.com/santiagosayshey/cue/internal/database"
 )
@@ -137,11 +138,12 @@ func (q *Queue) WaitForJob(ctx context.Context, jobID int64) error {
 	if err != nil {
 		return fmt.Errorf("get job %d: %w", jobID, err)
 	}
-	switch string(job.State) {
-	case "completed":
+	switch job.State {
+	case rivertype.JobStateCompleted:
 		return nil
-	case "discarded", "cancelled":
+	case rivertype.JobStateDiscarded, rivertype.JobStateCancelled:
 		return fmt.Errorf("%w: job %d state=%s", ErrJobFailed, jobID, job.State)
+	default:
 	}
 
 	for {

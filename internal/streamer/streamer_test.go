@@ -42,9 +42,13 @@ func TestResolveSafePathGuardsTraversalAndSymlinks(t *testing.T) {
 	}
 
 	validFile := filepath.Join(root, "album", "track.flac")
+	spacedFile := filepath.Join(root, "album", " leading space .flac")
 	secretFile := filepath.Join(outside, "secret.flac")
 	if err := os.WriteFile(validFile, []byte("audio"), 0o600); err != nil {
 		t.Fatalf("write valid file: %v", err)
+	}
+	if err := os.WriteFile(spacedFile, []byte("audio-spaced"), 0o600); err != nil {
+		t.Fatalf("write spaced file: %v", err)
 	}
 	if err := os.WriteFile(secretFile, []byte("secret"), 0o600); err != nil {
 		t.Fatalf("write secret file: %v", err)
@@ -64,8 +68,18 @@ func TestResolveSafePathGuardsTraversalAndSymlinks(t *testing.T) {
 		t.Errorf("ResolveSafePath(valid) = %q, want %q", got, wantReal)
 	}
 
+	gotSpaced, err := streamer.ResolveSafePath(root, "album/ leading space .flac")
+	if err != nil {
+		t.Fatalf("ResolveSafePath(spaced) error: %v", err)
+	}
+	wantSpacedReal, _ := filepath.EvalSymlinks(spacedFile)
+	if gotSpaced != wantSpacedReal {
+		t.Errorf("ResolveSafePath(spaced) = %q, want %q", gotSpaced, wantSpacedReal)
+	}
+
 	badPaths := []string{
 		"",
+		"   ",
 		".",
 		"..",
 		"../music-secret/secret.flac",
@@ -92,6 +106,9 @@ func TestStreamerServesFullByteRangeAndNotFound(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "silent.flac"), fixtureBytes, 0o600); err != nil {
 		t.Fatalf("write temp fixture: %v", err)
 	}
+	if err := os.Mkdir(filepath.Join(root, "subdir"), 0o750); err != nil {
+		t.Fatalf("mkdir subdir: %v", err)
+	}
 
 	resolver := &mapResolver{
 		sources: map[string]streamer.StreamSource{
@@ -105,6 +122,12 @@ func TestStreamerServesFullByteRangeAndNotFound(t *testing.T) {
 				MediaFileID: "fil_01000000000000000000000002",
 				RootPath:    root,
 				RelPath:     "../../etc/passwd",
+				Format:      "FLAC",
+			},
+			"trk_01000000000000000000000003": {
+				MediaFileID: "fil_01000000000000000000000003",
+				RootPath:    root,
+				RelPath:     "subdir",
 				Format:      "FLAC",
 			},
 		},
@@ -165,5 +188,22 @@ func TestStreamerServesFullByteRangeAndNotFound(t *testing.T) {
 	s.ServeTrack(recTrav, reqTrav, "trk_01000000000000000000000002")
 	if recTrav.Code != http.StatusNotFound && recTrav.Code != http.StatusForbidden {
 		t.Errorf("traversal status = %d, want 403 or 404", recTrav.Code)
+	}
+
+	// 5. Out-of-bounds byte range -> 416 Range Not Satisfiable.
+	rec416 := httptest.NewRecorder()
+	req416 := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/cue/v1/stream/trk_01000000000000000000000001", nil)
+	req416.Header.Set("Range", "bytes=99999999-")
+	s.ServeTrack(rec416, req416, "trk_01000000000000000000000001")
+	if rec416.Code != http.StatusRequestedRangeNotSatisfiable {
+		t.Errorf("invalid range status = %d, want 416", rec416.Code)
+	}
+
+	// 6. Non-regular file (directory) -> 404 Not Found.
+	recDir := httptest.NewRecorder()
+	reqDir := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/cue/v1/stream/trk_01000000000000000000000003", nil)
+	s.ServeTrack(recDir, reqDir, "trk_01000000000000000000000003")
+	if recDir.Code != http.StatusNotFound {
+		t.Errorf("directory stream status = %d, want 404", recDir.Code)
 	}
 }

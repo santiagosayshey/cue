@@ -2,6 +2,7 @@ package writer_test
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"testing"
@@ -29,7 +30,7 @@ func TestWriterIdempotentRescanAndInPlaceUpdate(t *testing.T) {
 		t.Fatalf("Migrate() error: %v", err)
 	}
 
-	w := writer.New(cueDB.Write, database.NewIDGenerator(), logger, 16)
+	w := writer.New(cueDB.Write, database.NewIDGenerator(), 16)
 	w.Start()
 	defer func() {
 		if closeErr := w.Close(); closeErr != nil {
@@ -159,5 +160,47 @@ func TestWriterIdempotentRescanAndInPlaceUpdate(t *testing.T) {
 	}
 	if st := states["album1/01_track.flac"]; st.SizeBytes != 1500 || st.MtimeNs != 999 {
 		t.Errorf("state for updated file = %+v, want {1500 999}", st)
+	}
+}
+
+func TestWriterCloseBeforeStartAndSubmitAfterClose(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "cue.db")
+	logger := slog.New(slog.DiscardHandler)
+
+	cueDB, err := database.OpenCue(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenCue() error: %v", err)
+	}
+	defer func() { _ = cueDB.Close() }()
+
+	if err := database.Migrate(ctx, cueDB.Write, dbPath, filepath.Join(tmpDir, "backups"), logger); err != nil {
+		t.Fatalf("Migrate() error: %v", err)
+	}
+
+	// 1. Closing before Start must not deadlock, and later writes return ErrWriterClosed.
+	unstarted := writer.New(cueDB.Write, database.NewIDGenerator(), 4)
+	if err := unstarted.Close(); err != nil {
+		t.Fatalf("Close() before Start() error: %v", err)
+	}
+	unstarted.Start()
+	if err := unstarted.SyncLibrary(ctx, "main", "/media/music"); !errors.Is(err, writer.ErrWriterClosed) {
+		t.Errorf("SyncLibrary after Close (unstarted) = %v, want ErrWriterClosed", err)
+	}
+
+	// 2. Closing after Start rejects subsequent submissions with ErrWriterClosed.
+	started := writer.New(cueDB.Write, database.NewIDGenerator(), 4)
+	started.Start()
+	if err := started.Close(); err != nil {
+		t.Fatalf("Close() after Start() error: %v", err)
+	}
+	if err := started.IngestFile(ctx, scanner.FileObservation{
+		LibraryID: "main",
+		RelPath:   "track.flac",
+	}); !errors.Is(err, writer.ErrWriterClosed) {
+		t.Errorf("IngestFile after Close (started) = %v, want ErrWriterClosed", err)
 	}
 }

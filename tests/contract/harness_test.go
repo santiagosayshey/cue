@@ -68,7 +68,7 @@ func newTestEnv(t *testing.T) *testEnv {
 		t.Fatalf("migrate cue.db: %v", err)
 	}
 
-	w := writer.New(cueDB.Write, database.NewIDGenerator(), logger, 64)
+	w := writer.New(cueDB.Write, database.NewIDGenerator(), 64)
 	w.Start()
 
 	libs := []config.LibraryConfig{
