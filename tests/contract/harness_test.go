@@ -6,13 +6,18 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
 
 	"github.com/santiagosayshey/cue/internal/api"
+	"github.com/santiagosayshey/cue/internal/config"
 	"github.com/santiagosayshey/cue/internal/database"
 	"github.com/santiagosayshey/cue/internal/jobs"
+	"github.com/santiagosayshey/cue/internal/scanner"
+	"github.com/santiagosayshey/cue/internal/streamer"
+	"github.com/santiagosayshey/cue/internal/writer"
 )
 
 type syncBuffer struct {
@@ -38,6 +43,7 @@ type testEnv struct {
 	DataDir   string
 	MediaDir  string
 	API       *api.Server
+	Queue     *jobs.Queue
 	Logs      *syncBuffer
 }
 
@@ -53,34 +59,64 @@ func newTestEnv(t *testing.T) *testEnv {
 
 	cueDBPath := filepath.Join(dataDir, "cue.db")
 	backupDir := filepath.Join(dataDir, "backups")
-	cueDB, err := database.Open(ctx, cueDBPath)
+	cueDB, err := database.OpenCue(ctx, cueDBPath)
 	if err != nil {
 		t.Fatalf("open cue.db: %v", err)
 	}
-	if err := database.Migrate(ctx, cueDB, cueDBPath, backupDir, logger); err != nil {
+	if err := database.Migrate(ctx, cueDB.Write, cueDBPath, backupDir, logger); err != nil {
 		_ = cueDB.Close()
 		t.Fatalf("migrate cue.db: %v", err)
 	}
 
+	w := writer.New(cueDB.Write, database.NewIDGenerator(), logger, 64)
+	w.Start()
+
+	libs := []config.LibraryConfig{
+		{Name: "test-music", Path: mediaDir, Workers: 2},
+	}
+	sc := scanner.New(
+		scanner.NewTaglibReader(),
+		w,
+		writer.NewFileStateReader(cueDB.Read),
+		logger,
+	)
+	scanRunner := jobs.ScanFunc(func(scanCtx context.Context) error {
+		_, scanErr := sc.ScanLibraries(scanCtx, libs)
+		return scanErr
+	})
+
 	jobsDBPath := filepath.Join(dataDir, "jobs.db")
-	queue, err := jobs.New(ctx, jobsDBPath, logger)
+	queue, err := jobs.New(ctx, jobsDBPath, scanRunner, logger)
 	if err != nil {
+		_ = w.Close()
 		_ = cueDB.Close()
 		t.Fatalf("init jobs.db: %v", err)
 	}
 	if err := queue.Start(ctx); err != nil {
 		_ = queue.Close(ctx)
+		_ = w.Close()
 		_ = cueDB.Close()
 		t.Fatalf("start jobs queue: %v", err)
 	}
 
-	apiServer := api.New(logger, database.NewHealthChecker(cueDB), queue)
+	audioStreamer := streamer.New(streamer.NewSQLResolver(cueDB.Read), logger)
+	apiServer := api.New(api.Deps{
+		Logger:   logger,
+		DB:       database.NewHealthChecker(cueDB.Read),
+		Jobs:     queue,
+		Albums:   api.NewSQLAlbumStore(cueDB.Read),
+		Scans:    queue,
+		Streamer: audioStreamer,
+	})
 	httpServer := httptest.NewServer(apiServer.Router())
 
 	t.Cleanup(func() {
 		httpServer.Close()
 		if stopErr := queue.Close(context.Background()); stopErr != nil {
 			t.Errorf("close jobs queue: %v", stopErr)
+		}
+		if writerErr := w.Close(); writerErr != nil {
+			t.Errorf("close sqlite writer: %v", writerErr)
 		}
 		if closeErr := cueDB.Close(); closeErr != nil {
 			t.Errorf("close cue.db: %v", closeErr)
@@ -96,6 +132,25 @@ func newTestEnv(t *testing.T) *testEnv {
 		DataDir:   dataDir,
 		MediaDir:  mediaDir,
 		API:       apiServer,
+		Queue:     queue,
 		Logs:      logs,
 	}
+}
+
+func (e *testEnv) copyFixture(t *testing.T, fixtureName string, relDest string) []byte {
+	t.Helper()
+
+	src := filepath.Join("..", "fixtures", fixtureName)
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read fixture %q: %v", src, err)
+	}
+	dst := filepath.Join(e.MediaDir, filepath.FromSlash(relDest))
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		t.Fatalf("mkdir %q: %v", filepath.Dir(dst), err)
+	}
+	if err := os.WriteFile(dst, raw, 0o600); err != nil {
+		t.Fatalf("write fixture %q: %v", dst, err)
+	}
+	return raw
 }
