@@ -14,18 +14,43 @@ import (
 	"github.com/santiagosayshey/cue/internal/database"
 )
 
-// NoopArgs is a minimal job placeholder ensuring River's default queue can start cleanly.
-type NoopArgs struct{}
+// ErrJobFailed indicates a background job failed or was cancelled.
+var ErrJobFailed = errors.New("background job failed")
 
-// Kind returns the unique River job kind identifier.
-func (NoopArgs) Kind() string { return "noop" }
-
-type noopWorker struct {
-	river.WorkerDefaults[NoopArgs]
+// ScanRunner executes a scan across configured libraries.
+type ScanRunner interface {
+	ScanAll(ctx context.Context) error
 }
 
-func (noopWorker) Work(_ context.Context, _ *river.Job[NoopArgs]) error {
-	return nil
+// ScanFunc adapts a function into a ScanRunner.
+type ScanFunc func(ctx context.Context) error
+
+// ScanAll invokes f(ctx).
+func (f ScanFunc) ScanAll(ctx context.Context) error {
+	return f(ctx)
+}
+
+// ScanArgs defines the River job payload for scanning configured libraries.
+type ScanArgs struct{}
+
+// Kind returns the unique River job kind identifier.
+func (ScanArgs) Kind() string { return "scan_libraries" }
+
+// InsertOpts configures default insertion options for library scans.
+func (ScanArgs) InsertOpts() river.InsertOpts {
+	return river.InsertOpts{MaxAttempts: 1}
+}
+
+type scanWorker struct {
+	river.WorkerDefaults[ScanArgs]
+	runner ScanRunner
+}
+
+func (w scanWorker) Work(ctx context.Context, _ *river.Job[ScanArgs]) error {
+	if w.runner == nil {
+		return errors.New("scan runner is not configured")
+	}
+	return w.runner.ScanAll(ctx)
 }
 
 // Queue manages River background jobs backed by a dedicated jobs.db SQLite file.
@@ -37,8 +62,8 @@ type Queue struct {
 }
 
 // New opens jobs.db with a single writer connection, applies River migrations,
-// and constructs a River client.
-func New(ctx context.Context, dbPath string, logger *slog.Logger) (*Queue, error) {
+// registers ScanWorker, and constructs a River client.
+func New(ctx context.Context, dbPath string, runner ScanRunner, logger *slog.Logger) (*Queue, error) {
 	db, err := database.Open(ctx, dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("open jobs.db: %w", err)
@@ -57,7 +82,7 @@ func New(ctx context.Context, dbPath string, logger *slog.Logger) (*Queue, error
 	}
 
 	workers := river.NewWorkers()
-	river.AddWorker(workers, noopWorker{})
+	river.AddWorker(workers, scanWorker{runner: runner})
 
 	client, err := river.NewClient(driver, &river.Config{
 		Logger:  logger,
@@ -86,6 +111,60 @@ func (q *Queue) Start(ctx context.Context) error {
 	q.started = true
 	q.logger.InfoContext(ctx, "job queue started")
 	return nil
+}
+
+// EnqueueScan inserts a library scan job into River and returns its job ID.
+func (q *Queue) EnqueueScan(ctx context.Context) (int64, error) {
+	res, err := q.client.Insert(ctx, ScanArgs{}, nil)
+	if err != nil {
+		return 0, fmt.Errorf("enqueue scan job: %w", err)
+	}
+	q.logger.InfoContext(ctx, "scan job enqueued", slog.Int64("job_id", res.Job.ID))
+	return res.Job.ID, nil
+}
+
+// WaitForJob subscribes to River job completion events and waits deterministically
+// until jobID completes, fails, is cancelled, or ctx expires.
+func (q *Queue) WaitForJob(ctx context.Context, jobID int64) error {
+	events, cancel := q.client.Subscribe(
+		river.EventKindJobCompleted,
+		river.EventKindJobFailed,
+		river.EventKindJobCancelled,
+	)
+	defer cancel()
+
+	job, err := q.client.JobGet(ctx, jobID)
+	if err != nil {
+		return fmt.Errorf("get job %d: %w", jobID, err)
+	}
+	switch string(job.State) {
+	case "completed":
+		return nil
+	case "discarded", "cancelled":
+		return fmt.Errorf("%w: job %d state=%s", ErrJobFailed, jobID, job.State)
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case ev, ok := <-events:
+			if !ok {
+				return fmt.Errorf("%w: job %d event stream closed", ErrJobFailed, jobID)
+			}
+			if ev == nil || ev.Job == nil || ev.Job.ID != jobID {
+				continue
+			}
+			switch ev.Kind {
+			case river.EventKindJobCompleted:
+				return nil
+			case river.EventKindJobFailed, river.EventKindJobCancelled:
+				return fmt.Errorf("%w: job %d event=%s", ErrJobFailed, jobID, ev.Kind)
+			default:
+				continue
+			}
+		}
+	}
 }
 
 // Ping verifies jobs.db connectivity.
