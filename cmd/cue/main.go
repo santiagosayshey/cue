@@ -126,13 +126,23 @@ func runServe(cmd serveCmd, logOut io.Writer) error {
 		return err
 	}
 
-	sqlWriter := writer.New(cueDB.Write, database.NewIDGenerator(), 64)
+	sqlWriter := writer.New(cueDB.Write, database.NewIDGenerator(), cfg.Metadata.LayerPriority, 64)
 	sqlWriter.Start()
 	defer func() {
 		if closeErr := sqlWriter.Close(); closeErr != nil {
 			logger.ErrorContext(context.Background(), "close sqlite writer failed", slog.String("error", closeErr.Error()))
 		}
 	}()
+
+	recomputed, err := writer.SyncLayerPriority(ctx, cueDB.Read, sqlWriter, cfg.Metadata.LayerPriority)
+	if err != nil {
+		return err
+	}
+	if recomputed {
+		logger.InfoContext(ctx, "metadata layer priority synced",
+			slog.Any("layer_priority", cfg.Metadata.LayerPriority),
+		)
+	}
 
 	libScanner := scanner.New(
 		scanner.NewTaglibReader(),

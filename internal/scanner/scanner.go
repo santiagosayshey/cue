@@ -17,6 +17,7 @@ import (
 	"sync"
 
 	"github.com/santiagosayshey/cue/internal/config"
+	"github.com/santiagosayshey/cue/internal/metadata"
 )
 
 var (
@@ -37,6 +38,8 @@ type FileObservation struct {
 	DiscNumber  int64
 	TrackNumber int64
 	DurationMs  int64
+	ReleaseYear int
+	Genres      []string
 	Format      string
 	BitRate     int64
 	SampleRate  int64
@@ -392,6 +395,8 @@ func NormalizeMetadata(libraryID string, relPath string, sizeBytes int64, mtimeN
 		DiscNumber:  parseIntTag(meta.Tags, 1, 1, "DISCNUMBER", "DISC"),
 		TrackNumber: parseIntTag(meta.Tags, 0, 0, "TRACKNUMBER", "TRACK"),
 		DurationMs:  durationMs,
+		ReleaseYear: parseYearTag(meta.Tags, "DATE", "YEAR"),
+		Genres:      normalizeGenreTags(meta.Tags),
 		Format:      strings.TrimSpace(meta.Format),
 		BitRate:     uintToInt64(meta.BitRate),
 		SampleRate:  uintToInt64(meta.SampleRate),
@@ -440,4 +445,43 @@ func uintToInt64(v uint) int64 {
 		return math.MaxInt64
 	}
 	return int64(v)
+}
+
+func parseYearTag(tags map[string][]string, keys ...string) int {
+	for _, key := range keys {
+		for _, raw := range tags[key] {
+			if year := parseLeadingFourDigitYear(raw); year > 0 {
+				return year
+			}
+		}
+	}
+	return 0
+}
+
+func parseLeadingFourDigitYear(raw string) int {
+	trimmed := strings.TrimSpace(raw)
+	if len(trimmed) < 4 {
+		return 0
+	}
+	for i := range 4 {
+		if trimmed[i] < '0' || trimmed[i] > '9' {
+			return 0
+		}
+	}
+	if len(trimmed) > 4 && trimmed[4] >= '0' && trimmed[4] <= '9' {
+		return 0
+	}
+	year, err := strconv.Atoi(trimmed[:4])
+	if err != nil || year <= 0 {
+		return 0
+	}
+	return year
+}
+
+func normalizeGenreTags(tags map[string][]string) []string {
+	genres := metadata.NormalizeGenres(tags["GENRE"])
+	if len(genres) == 0 {
+		return nil
+	}
+	return genres
 }
