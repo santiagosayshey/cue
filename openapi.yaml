@@ -3,11 +3,24 @@ components:
     AlbumItem:
       additionalProperties: false
       properties:
+        genres:
+          description: Resolved genres for this album.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         id:
           description: Prefixed album ULID.
           examples:
             - alb_01J00000000000000000000000
           type: string
+        release_year:
+          description: Resolved 4-digit release year, if known.
+          examples:
+            - 1989
+          format: int64
+          type: integer
         title:
           description: Album title.
           examples:
@@ -23,6 +36,7 @@ components:
       required:
         - id
         - title
+        - genres
         - tracks
       type: object
     ErrorDetail:
@@ -137,6 +151,13 @@ components:
             - 1000
           format: int64
           type: integer
+        genres:
+          description: Resolved genres for this track.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         id:
           description: Prefixed track ULID.
           examples:
@@ -159,6 +180,7 @@ components:
         - disc_number
         - track_number
         - duration_ms
+        - genres
       type: object
     TriggerScanResponseBody:
       additionalProperties: false
