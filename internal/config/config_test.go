@@ -37,6 +37,9 @@ libraries:
 	if cfg.Server.Addr != ":8080" {
 		t.Errorf("Server.Addr = %q, want default %q", cfg.Server.Addr, ":8080")
 	}
+	if !cfg.Server.DocsEnabled() {
+		t.Errorf("Server.DocsEnabled() = false, want default true")
+	}
 	if cfg.Log.Level != "info" {
 		t.Errorf("Log.Level = %q, want default %q", cfg.Log.Level, "info")
 	}
@@ -205,6 +208,56 @@ func TestValidateRules(t *testing.T) {
 			}
 			if !errors.Is(err, config.ErrInvalidConfig) {
 				t.Errorf("Validate() error = %v, want errors.Is(_, config.ErrInvalidConfig)", err)
+			}
+		})
+	}
+}
+
+func TestParseServerDocsSetting(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		raw  string
+		want bool
+	}{
+		{
+			name: "omitted defaults to true",
+			raw: `
+data_dir: /var/lib/cue
+`,
+			want: true,
+		},
+		{
+			name: "explicit true",
+			raw: `
+data_dir: /var/lib/cue
+server:
+  docs: true
+`,
+			want: true,
+		},
+		{
+			name: "explicit false",
+			raw: `
+data_dir: /var/lib/cue
+server:
+  docs: false
+`,
+			want: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg, err := config.Parse([]byte(tc.raw), func(string) (string, bool) { return "", false })
+			if err != nil {
+				t.Fatalf("Parse() unexpected error: %v", err)
+			}
+			if got := cfg.Server.DocsEnabled(); got != tc.want {
+				t.Errorf("Server.DocsEnabled() = %v, want %v", got, tc.want)
 			}
 		})
 	}
