@@ -1,3 +1,0 @@
-{
-  "ignorePatterns": "internal/database/sqlcgen/**\nopenapi.yaml"
-}
