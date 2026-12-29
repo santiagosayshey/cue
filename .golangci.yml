@@ -92,6 +92,14 @@ linters:
               desc: "scanner package must not depend on HTTP transport"
             - pkg: "database/sql"
               desc: "scanner package must not depend on SQL"
+        metadata-domain:
+          files:
+            - "**/internal/metadata/**"
+          deny:
+            - pkg: "net/http"
+              desc: "metadata package must not depend on HTTP transport"
+            - pkg: "database/sql"
+              desc: "metadata package must not depend on SQL"
         contract-tests:
           files:
             - "**/tests/contract/**"

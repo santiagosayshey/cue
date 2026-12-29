@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/santiagosayshey/cue/internal/database"
 	"github.com/santiagosayshey/cue/internal/database/sqlcgen"
+	"github.com/santiagosayshey/cue/internal/metadata"
 	"github.com/santiagosayshey/cue/internal/scanner"
 )
 
@@ -19,16 +21,18 @@ import (
 var ErrWriterClosed = errors.New("sqlite writer closed")
 
 type writeOp struct {
-	ctx   context.Context
-	fn    func(ctx context.Context, q *sqlcgen.Queries) error
-	errCh chan error
+	ctx      context.Context
+	fn       func(ctx context.Context, q *sqlcgen.Queries) error
+	onCommit func()
+	errCh    chan error
 }
 
 // Writer owns the single SQLite write connection and drains all cue.db mutations
 // sequentially through a channel inside BEGIN IMMEDIATE transactions.
 type Writer struct {
-	writeDB *sql.DB
-	ids     *database.IDGenerator
+	writeDB       *sql.DB
+	ids           *database.IDGenerator
+	layerPriority []string
 
 	ch        chan writeOp
 	stopping  chan struct{}
@@ -42,16 +46,21 @@ type Writer struct {
 }
 
 // New constructs a single-goroutine SQLite writer backed by writeDB.
-func New(writeDB *sql.DB, ids *database.IDGenerator, bufferSize int) *Writer {
+func New(writeDB *sql.DB, ids *database.IDGenerator, layerPriority []string, bufferSize int) *Writer {
 	if bufferSize < 1 {
 		bufferSize = 32
 	}
+	priority := slices.Clone(layerPriority)
+	if len(priority) == 0 {
+		priority = metadata.DefaultLayerPriority()
+	}
 	return &Writer{
-		writeDB:  writeDB,
-		ids:      ids,
-		ch:       make(chan writeOp, bufferSize),
-		stopping: make(chan struct{}),
-		done:     make(chan struct{}),
+		writeDB:       writeDB,
+		ids:           ids,
+		layerPriority: priority,
+		ch:            make(chan writeOp, bufferSize),
+		stopping:      make(chan struct{}),
+		done:          make(chan struct{}),
 	}
 }
 
@@ -88,11 +97,23 @@ func (w *Writer) Close() error {
 func (w *Writer) loop() {
 	defer close(w.done)
 	for op := range w.ch {
-		op.errCh <- w.execImmediateTx(op.ctx, op.fn)
+		err := w.execImmediateTx(op.ctx, op.fn)
+		if err == nil && op.onCommit != nil {
+			op.onCommit()
+		}
+		op.errCh <- err
 	}
 }
 
 func (w *Writer) submit(ctx context.Context, fn func(ctx context.Context, q *sqlcgen.Queries) error) error {
+	return w.submitWithCommitHook(ctx, fn, nil)
+}
+
+func (w *Writer) submitWithCommitHook(
+	ctx context.Context,
+	fn func(ctx context.Context, q *sqlcgen.Queries) error,
+	onCommit func(),
+) error {
 	w.mu.RLock()
 	if w.closed {
 		w.mu.RUnlock()
@@ -100,9 +121,10 @@ func (w *Writer) submit(ctx context.Context, fn func(ctx context.Context, q *sql
 	}
 
 	op := writeOp{
-		ctx:   ctx,
-		fn:    fn,
-		errCh: make(chan error, 1),
+		ctx:      ctx,
+		fn:       fn,
+		onCommit: onCommit,
+		errCh:    make(chan error, 1),
 	}
 
 	select {
@@ -184,19 +206,21 @@ func (w *Writer) IngestFiles(ctx context.Context, observations []scanner.FileObs
 
 	return w.submit(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
 		now := database.NowTimestamp()
+		batch := newFileLayerBatch()
 		for _, rawObs := range observations {
 			obs := sanitizeObservation(rawObs)
-			if err := w.ingestOne(txCtx, q, obs, now); err != nil {
+			if err := w.ingestOne(txCtx, q, batch, obs, now); err != nil {
 				return fmt.Errorf("ingest %q/%q: %w", obs.LibraryID, obs.RelPath, err)
 			}
 		}
-		return nil
+		return w.flushBatchAlbumLayers(txCtx, q, batch, now)
 	})
 }
 
 func (w *Writer) ingestOne(
 	ctx context.Context,
 	q *sqlcgen.Queries,
+	batch *fileLayerBatch,
 	obs scanner.FileObservation,
 	now database.Timestamp,
 ) error {
@@ -205,21 +229,26 @@ func (w *Writer) ingestOne(
 		RelPath:   obs.RelPath,
 	})
 	if err == nil {
-		return w.updateExistingFile(ctx, q, existing, obs, now)
+		return w.updateExistingFile(ctx, q, batch, existing, obs, now)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("lookup media_file: %w", err)
 	}
 
-	variantID, err := w.resolveOrCreateAlbumVariant(ctx, q, obs, now)
+	albumID, variantID, err := w.resolveOrCreateAlbumVariant(ctx, q, obs, now)
 	if err != nil {
 		return err
 	}
 
-	trackID, err := w.createSongAndTrack(ctx, q, variantID, obs, now)
+	songID, trackID, err := w.createSongAndTrack(ctx, q, variantID, obs, now)
 	if err != nil {
 		return err
 	}
+
+	if err := w.applyTrackAndSongFileLayers(ctx, q, songID, trackID, obs, now); err != nil {
+		return err
+	}
+	batch.record(albumID, variantID, trackID, obs)
 
 	fileID, err := w.ids.NewMediaFileID()
 	if err != nil {
@@ -249,28 +278,18 @@ func (w *Writer) ingestOne(
 func (w *Writer) updateExistingFile(
 	ctx context.Context,
 	q *sqlcgen.Queries,
+	batch *fileLayerBatch,
 	existing sqlcgen.MediaFile,
 	obs scanner.FileObservation,
 	now database.Timestamp,
 ) error {
 	trackID := existing.TrackID
 	if trackID.Valid {
-		if err := q.UpdateTrackMetadata(ctx, sqlcgen.UpdateTrackMetadataParams{
-			Title:       obs.Title,
-			DiscNumber:  obs.DiscNumber,
-			TrackNumber: obs.TrackNumber,
-			DurationMs:  obs.DurationMs,
-			UpdatedAt:   now,
-			ID:          trackID.String,
-		}); err != nil {
-			return fmt.Errorf("update track %q: %w", trackID.String, err)
-		}
-	} else {
-		variantID, err := w.resolveOrCreateAlbumVariant(ctx, q, obs, now)
-		if err != nil {
+		if err := w.refreshLinkedTrack(ctx, q, batch, trackID.String, obs, now); err != nil {
 			return err
 		}
-		newTrackID, err := w.createSongAndTrack(ctx, q, variantID, obs, now)
+	} else {
+		newTrackID, err := w.createLinkedTrack(ctx, q, batch, obs, now)
 		if err != nil {
 			return err
 		}
@@ -294,52 +313,108 @@ func (w *Writer) updateExistingFile(
 	return nil
 }
 
+func (w *Writer) refreshLinkedTrack(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	batch *fileLayerBatch,
+	trackID string,
+	obs scanner.FileObservation,
+	now database.Timestamp,
+) error {
+	track, err := q.GetTrackByID(ctx, trackID)
+	if err != nil {
+		return fmt.Errorf("load track %q: %w", trackID, err)
+	}
+	variant, err := q.GetAlbumVariantByID(ctx, track.AlbumVariantID)
+	if err != nil {
+		return fmt.Errorf("load album_variant %q: %w", track.AlbumVariantID, err)
+	}
+	if err := q.UpdateTrackDuration(ctx, sqlcgen.UpdateTrackDurationParams{
+		DurationMs: obs.DurationMs,
+		UpdatedAt:  now,
+		ID:         track.ID,
+	}); err != nil {
+		return fmt.Errorf("update track duration %q: %w", track.ID, err)
+	}
+	if err := w.applyTrackAndSongFileLayers(ctx, q, track.SongID, track.ID, obs, now); err != nil {
+		return err
+	}
+	batch.record(variant.AlbumID, variant.ID, track.ID, obs)
+	return nil
+}
+
+func (w *Writer) createLinkedTrack(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	batch *fileLayerBatch,
+	obs scanner.FileObservation,
+	now database.Timestamp,
+) (string, error) {
+	albumID, variantID, err := w.resolveOrCreateAlbumVariant(ctx, q, obs, now)
+	if err != nil {
+		return "", err
+	}
+	songID, newTrackID, err := w.createSongAndTrack(ctx, q, variantID, obs, now)
+	if err != nil {
+		return "", err
+	}
+	if err := w.applyTrackAndSongFileLayers(ctx, q, songID, newTrackID, obs, now); err != nil {
+		return "", err
+	}
+	batch.record(albumID, variantID, newTrackID, obs)
+	return newTrackID, nil
+}
+
 func (w *Writer) resolveOrCreateAlbumVariant(
 	ctx context.Context,
 	q *sqlcgen.Queries,
 	obs scanner.FileObservation,
 	now database.Timestamp,
-) (string, error) {
+) (string, string, error) {
 	dirPrefix := directoryPrefix(obs.RelPath)
-	variantID, err := q.FindAlbumVariantByDirAndTitle(ctx, sqlcgen.FindAlbumVariantByDirAndTitleParams{
+	row, err := q.FindAlbumVariantByDirAndTitle(ctx, sqlcgen.FindAlbumVariantByDirAndTitleParams{
 		LibraryID:  obs.LibraryID,
 		AlbumTitle: obs.AlbumTitle,
 		DirPrefix:  dirPrefix,
 	})
 	if err == nil {
-		return variantID, nil
+		return row.AlbumID, row.ID, nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("find album variant: %w", err)
+		return "", "", fmt.Errorf("find album variant: %w", err)
 	}
 
 	albumID, err := w.ids.NewAlbumID()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	newVariantID, err := w.ids.NewAlbumVariantID()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	if err := q.InsertAlbum(ctx, sqlcgen.InsertAlbumParams{
-		ID:        albumID,
-		Title:     obs.AlbumTitle,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:          albumID,
+		Title:       obs.AlbumTitle,
+		ReleaseYear: sql.NullInt64{},
+		GenresJson:  "[]",
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}); err != nil {
-		return "", fmt.Errorf("insert album: %w", err)
+		return "", "", fmt.Errorf("insert album: %w", err)
 	}
 	if err := q.InsertAlbumVariant(ctx, sqlcgen.InsertAlbumVariantParams{
-		ID:        newVariantID,
-		AlbumID:   albumID,
-		Title:     obs.AlbumTitle,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:          newVariantID,
+		AlbumID:     albumID,
+		Title:       obs.AlbumTitle,
+		Edition:     sql.NullString{},
+		ReleaseYear: sql.NullInt64{},
+		CreatedAt:   now,
+		UpdatedAt:   now,
 	}); err != nil {
-		return "", fmt.Errorf("insert album_variant: %w", err)
+		return "", "", fmt.Errorf("insert album_variant: %w", err)
 	}
-	return newVariantID, nil
+	return albumID, newVariantID, nil
 }
 
 func (w *Writer) createSongAndTrack(
@@ -348,14 +423,14 @@ func (w *Writer) createSongAndTrack(
 	variantID string,
 	obs scanner.FileObservation,
 	now database.Timestamp,
-) (string, error) {
+) (string, string, error) {
 	songID, err := w.ids.NewSongID()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	trackID, err := w.ids.NewTrackID()
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 
 	if err := q.InsertSong(ctx, sqlcgen.InsertSongParams{
@@ -364,7 +439,7 @@ func (w *Writer) createSongAndTrack(
 		CreatedAt: now,
 		UpdatedAt: now,
 	}); err != nil {
-		return "", fmt.Errorf("insert song: %w", err)
+		return "", "", fmt.Errorf("insert song: %w", err)
 	}
 	if err := q.InsertTrack(ctx, sqlcgen.InsertTrackParams{
 		ID:             trackID,
@@ -374,12 +449,13 @@ func (w *Writer) createSongAndTrack(
 		DiscNumber:     obs.DiscNumber,
 		TrackNumber:    obs.TrackNumber,
 		DurationMs:     obs.DurationMs,
+		GenresJson:     "[]",
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}); err != nil {
-		return "", fmt.Errorf("insert track: %w", err)
+		return "", "", fmt.Errorf("insert track: %w", err)
 	}
-	return trackID, nil
+	return songID, trackID, nil
 }
 
 func sanitizeObservation(obs scanner.FileObservation) scanner.FileObservation {
@@ -412,6 +488,12 @@ func sanitizeObservation(obs scanner.FileObservation) scanner.FileObservation {
 	}
 	if obs.DurationMs < 0 {
 		obs.DurationMs = 0
+	}
+	if obs.ReleaseYear < 0 {
+		obs.ReleaseYear = 0
+	}
+	if len(obs.Genres) > 0 {
+		obs.Genres = metadata.NormalizeGenres(obs.Genres)
 	}
 	return obs
 }

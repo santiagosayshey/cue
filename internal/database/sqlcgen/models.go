@@ -11,18 +11,36 @@ import (
 )
 
 type Album struct {
-	ID        string
-	Title     string
-	CreatedAt database.Timestamp
+	ID          string
+	Title       string
+	CreatedAt   database.Timestamp
+	UpdatedAt   database.Timestamp
+	ReleaseYear sql.NullInt64
+	GenresJson  string
+}
+
+type AlbumLayer struct {
+	AlbumID   string
+	Source    string
+	Payload   string
 	UpdatedAt database.Timestamp
 }
 
 type AlbumVariant struct {
-	ID        string
-	AlbumID   string
-	Title     string
-	CreatedAt database.Timestamp
-	UpdatedAt database.Timestamp
+	ID          string
+	AlbumID     string
+	Title       string
+	CreatedAt   database.Timestamp
+	UpdatedAt   database.Timestamp
+	Edition     sql.NullString
+	ReleaseYear sql.NullInt64
+}
+
+type AlbumVariantLayer struct {
+	AlbumVariantID string
+	Source         string
+	Payload        string
+	UpdatedAt      database.Timestamp
 }
 
 type AppMetum struct {
@@ -60,6 +78,13 @@ type Song struct {
 	UpdatedAt database.Timestamp
 }
 
+type SongLayer struct {
+	SongID    string
+	Source    string
+	Payload   string
+	UpdatedAt database.Timestamp
+}
+
 type Track struct {
 	ID             string
 	AlbumVariantID string
@@ -70,4 +95,12 @@ type Track struct {
 	DurationMs     int64
 	CreatedAt      database.Timestamp
 	UpdatedAt      database.Timestamp
+	GenresJson     string
+}
+
+type TrackLayer struct {
+	TrackID   string
+	Source    string
+	Payload   string
+	UpdatedAt database.Timestamp
 }

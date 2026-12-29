@@ -15,6 +15,7 @@ import (
 	"github.com/santiagosayshey/cue/internal/config"
 	"github.com/santiagosayshey/cue/internal/database"
 	"github.com/santiagosayshey/cue/internal/jobs"
+	"github.com/santiagosayshey/cue/internal/metadata"
 	"github.com/santiagosayshey/cue/internal/scanner"
 	"github.com/santiagosayshey/cue/internal/streamer"
 	"github.com/santiagosayshey/cue/internal/writer"
@@ -87,8 +88,14 @@ func newTestEnv(t *testing.T, opts ...testEnvOption) *testEnv {
 		t.Fatalf("migrate cue.db: %v", err)
 	}
 
-	w := writer.New(cueDB.Write, database.NewIDGenerator(), 64)
+	layerPriority := metadata.DefaultLayerPriority()
+	w := writer.New(cueDB.Write, database.NewIDGenerator(), layerPriority, 64)
 	w.Start()
+	if _, err := writer.SyncLayerPriority(ctx, cueDB.Read, w, layerPriority); err != nil {
+		_ = w.Close()
+		_ = cueDB.Close()
+		t.Fatalf("sync layer priority: %v", err)
+	}
 
 	libs := []config.LibraryConfig{
 		{Name: "test-music", Path: mediaDir, Workers: 2},

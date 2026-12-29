@@ -11,15 +11,73 @@ import (
 	database "github.com/santiagosayshey/cue/internal/database"
 )
 
+const countTracksByAlbumID = `-- name: CountTracksByAlbumID :one
+SELECT COUNT(*)
+FROM tracks t
+JOIN album_variants av ON av.id = t.album_variant_id
+WHERE av.album_id = ?
+`
+
+func (q *Queries) CountTracksByAlbumID(ctx context.Context, albumID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countTracksByAlbumID, albumID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countTracksByVariantID = `-- name: CountTracksByVariantID :one
+SELECT COUNT(*)
+FROM tracks
+WHERE album_variant_id = ?
+`
+
+func (q *Queries) CountTracksByVariantID(ctx context.Context, albumVariantID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countTracksByVariantID, albumVariantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const getSongByID = `-- name: GetSongByID :one
+SELECT id, title, created_at, updated_at
+FROM songs
+WHERE id = ?
+`
+
+func (q *Queries) GetSongByID(ctx context.Context, id string) (Song, error) {
+	row := q.db.QueryRowContext(ctx, getSongByID, id)
+	var i Song
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getTrackByID = `-- name: GetTrackByID :one
-SELECT id, album_variant_id, song_id, title, disc_number, track_number, duration_ms, created_at, updated_at
+SELECT id, album_variant_id, song_id, title, disc_number, track_number, duration_ms, genres_json, created_at, updated_at
 FROM tracks
 WHERE id = ?
 `
 
-func (q *Queries) GetTrackByID(ctx context.Context, id string) (Track, error) {
+type GetTrackByIDRow struct {
+	ID             string
+	AlbumVariantID string
+	SongID         string
+	Title          string
+	DiscNumber     int64
+	TrackNumber    int64
+	DurationMs     int64
+	GenresJson     string
+	CreatedAt      database.Timestamp
+	UpdatedAt      database.Timestamp
+}
+
+func (q *Queries) GetTrackByID(ctx context.Context, id string) (GetTrackByIDRow, error) {
 	row := q.db.QueryRowContext(ctx, getTrackByID, id)
-	var i Track
+	var i GetTrackByIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.AlbumVariantID,
@@ -28,6 +86,7 @@ func (q *Queries) GetTrackByID(ctx context.Context, id string) (Track, error) {
 		&i.DiscNumber,
 		&i.TrackNumber,
 		&i.DurationMs,
+		&i.GenresJson,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -58,9 +117,9 @@ func (q *Queries) InsertSong(ctx context.Context, arg InsertSongParams) error {
 
 const insertTrack = `-- name: InsertTrack :exec
 INSERT INTO tracks (
-  id, album_variant_id, song_id, title, disc_number, track_number, duration_ms, created_at, updated_at
+  id, album_variant_id, song_id, title, disc_number, track_number, duration_ms, genres_json, created_at, updated_at
 )
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertTrackParams struct {
@@ -71,6 +130,7 @@ type InsertTrackParams struct {
 	DiscNumber     int64
 	TrackNumber    int64
 	DurationMs     int64
+	GenresJson     string
 	CreatedAt      database.Timestamp
 	UpdatedAt      database.Timestamp
 }
@@ -84,33 +144,155 @@ func (q *Queries) InsertTrack(ctx context.Context, arg InsertTrackParams) error 
 		arg.DiscNumber,
 		arg.TrackNumber,
 		arg.DurationMs,
+		arg.GenresJson,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
 	return err
 }
 
-const updateTrackMetadata = `-- name: UpdateTrackMetadata :exec
-UPDATE tracks
-SET title = ?, disc_number = ?, track_number = ?, duration_ms = ?, updated_at = ?
+const listSongs = `-- name: ListSongs :many
+SELECT id, title, created_at, updated_at
+FROM songs
+ORDER BY id ASC
+`
+
+func (q *Queries) ListSongs(ctx context.Context) ([]Song, error) {
+	rows, err := q.db.QueryContext(ctx, listSongs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []Song{}
+	for rows.Next() {
+		var i Song
+		if err := rows.Scan(
+			&i.ID,
+			&i.Title,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTracks = `-- name: ListTracks :many
+SELECT id, album_variant_id, song_id, title, disc_number, track_number, duration_ms, genres_json, created_at, updated_at
+FROM tracks
+ORDER BY id ASC
+`
+
+type ListTracksRow struct {
+	ID             string
+	AlbumVariantID string
+	SongID         string
+	Title          string
+	DiscNumber     int64
+	TrackNumber    int64
+	DurationMs     int64
+	GenresJson     string
+	CreatedAt      database.Timestamp
+	UpdatedAt      database.Timestamp
+}
+
+func (q *Queries) ListTracks(ctx context.Context) ([]ListTracksRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTracks)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTracksRow{}
+	for rows.Next() {
+		var i ListTracksRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AlbumVariantID,
+			&i.SongID,
+			&i.Title,
+			&i.DiscNumber,
+			&i.TrackNumber,
+			&i.DurationMs,
+			&i.GenresJson,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const updateSongMaterialized = `-- name: UpdateSongMaterialized :exec
+UPDATE songs
+SET title = ?, updated_at = ?
 WHERE id = ?
 `
 
-type UpdateTrackMetadataParams struct {
+type UpdateSongMaterializedParams struct {
+	Title     string
+	UpdatedAt database.Timestamp
+	ID        string
+}
+
+func (q *Queries) UpdateSongMaterialized(ctx context.Context, arg UpdateSongMaterializedParams) error {
+	_, err := q.db.ExecContext(ctx, updateSongMaterialized, arg.Title, arg.UpdatedAt, arg.ID)
+	return err
+}
+
+const updateTrackDuration = `-- name: UpdateTrackDuration :exec
+UPDATE tracks
+SET duration_ms = ?, updated_at = ?
+WHERE id = ?
+`
+
+type UpdateTrackDurationParams struct {
+	DurationMs int64
+	UpdatedAt  database.Timestamp
+	ID         string
+}
+
+func (q *Queries) UpdateTrackDuration(ctx context.Context, arg UpdateTrackDurationParams) error {
+	_, err := q.db.ExecContext(ctx, updateTrackDuration, arg.DurationMs, arg.UpdatedAt, arg.ID)
+	return err
+}
+
+const updateTrackMaterialized = `-- name: UpdateTrackMaterialized :exec
+UPDATE tracks
+SET title = ?, disc_number = ?, track_number = ?, genres_json = ?, updated_at = ?
+WHERE id = ?
+`
+
+type UpdateTrackMaterializedParams struct {
 	Title       string
 	DiscNumber  int64
 	TrackNumber int64
-	DurationMs  int64
+	GenresJson  string
 	UpdatedAt   database.Timestamp
 	ID          string
 }
 
-func (q *Queries) UpdateTrackMetadata(ctx context.Context, arg UpdateTrackMetadataParams) error {
-	_, err := q.db.ExecContext(ctx, updateTrackMetadata,
+func (q *Queries) UpdateTrackMaterialized(ctx context.Context, arg UpdateTrackMaterializedParams) error {
+	_, err := q.db.ExecContext(ctx, updateTrackMaterialized,
 		arg.Title,
 		arg.DiscNumber,
 		arg.TrackNumber,
-		arg.DurationMs,
+		arg.GenresJson,
 		arg.UpdatedAt,
 		arg.ID,
 	)

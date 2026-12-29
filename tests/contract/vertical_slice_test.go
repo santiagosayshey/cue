@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -14,14 +15,17 @@ import (
 
 type albumsResponse struct {
 	Items []struct {
-		ID     string `json:"id"`
-		Title  string `json:"title"`
-		Tracks []struct {
-			ID          string `json:"id"`
-			Title       string `json:"title"`
-			DiscNumber  int64  `json:"disc_number"`
-			TrackNumber int64  `json:"track_number"`
-			DurationMs  int64  `json:"duration_ms"`
+		ID          string   `json:"id"`
+		Title       string   `json:"title"`
+		ReleaseYear *int     `json:"release_year"`
+		Genres      []string `json:"genres"`
+		Tracks      []struct {
+			ID          string   `json:"id"`
+			Title       string   `json:"title"`
+			DiscNumber  int64    `json:"disc_number"`
+			TrackNumber int64    `json:"track_number"`
+			DurationMs  int64    `json:"duration_ms"`
+			Genres      []string `json:"genres"`
 		} `json:"tracks"`
 	} `json:"items"`
 }
@@ -65,10 +69,23 @@ func TestVerticalSliceScanBrowseStreamAndIdempotency(t *testing.T) {
 				if alb.Title != "Test Album" {
 					t.Errorf("Silent Track album = %q, want Test Album", alb.Title)
 				}
+				wantGenres := []string{"Ambient", "Drone"}
+				if !reflect.DeepEqual(alb.Genres, wantGenres) {
+					t.Errorf("Silent Track album genres = %v, want %v", alb.Genres, wantGenres)
+				}
+				if !reflect.DeepEqual(trk.Genres, wantGenres) {
+					t.Errorf("Silent Track genres = %v, want %v", trk.Genres, wantGenres)
+				}
 				flacTrackID = trk.ID
 			case "Silent MP3":
 				if alb.Title != "Test Album" {
 					t.Errorf("Silent MP3 album = %q, want Test Album", alb.Title)
+				}
+				if alb.Genres == nil {
+					t.Errorf("Silent MP3 album genres = nil, want non-nil slice")
+				}
+				if trk.Genres == nil {
+					t.Errorf("Silent MP3 track genres = nil, want non-nil slice")
 				}
 				mp3TrackID = trk.ID
 			}

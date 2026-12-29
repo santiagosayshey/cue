@@ -186,3 +186,138 @@ func listBackupFiles(t *testing.T, dir string) []string {
 	}
 	return files
 }
+
+func TestMigrateForeignKeysOffFailureAndFKCheckRollback(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	logger := slog.New(slog.DiscardHandler)
+
+	v1SQL := `
+CREATE TABLE parents (id INTEGER PRIMARY KEY) STRICT;
+CREATE TABLE children (
+  id INTEGER PRIMARY KEY,
+  parent_id INTEGER NOT NULL REFERENCES parents(id)
+) STRICT;
+`
+
+	t.Run("mid-migration SQL error rolls back and restores foreign_keys", func(t *testing.T) {
+		t.Parallel()
+
+		tmpDir := t.TempDir()
+		dbPath := filepath.Join(tmpDir, "cue.db")
+		db, err := database.Open(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("Open() error: %v", err)
+		}
+		defer func() { _ = db.Close() }()
+
+		v1FS := fstest.MapFS{
+			"migrations/20260101000001_init.sql": &fstest.MapFile{Data: []byte(v1SQL)},
+		}
+		if err := database.MigrateFS(ctx, db, dbPath, "", v1FS, logger); err != nil {
+			t.Fatalf("MigrateFS(v1) error: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO parents (id) VALUES (1)`); err != nil {
+			t.Fatalf("seed parent: %v", err)
+		}
+
+		v2BadFS := fstest.MapFS{
+			"migrations/20260101000001_init.sql": v1FS["migrations/20260101000001_init.sql"],
+			"migrations/20260101000002_bad.sql": &fstest.MapFile{
+				Data: []byte(`
+PRAGMA foreign_keys = off;
+INSERT INTO parents (id) VALUES (2);
+THIS IS INVALID SQL;
+PRAGMA foreign_keys = on;
+`),
+			},
+		}
+		if err := database.MigrateFS(ctx, db, dbPath, "", v2BadFS, logger); err == nil {
+			t.Fatal("MigrateFS(v2Bad) expected error, got nil")
+		}
+
+		var fk int
+		if err := db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil {
+			t.Fatalf("query PRAGMA foreign_keys: %v", err)
+		}
+		if fk != 1 {
+			t.Errorf("PRAGMA foreign_keys after failed migration = %d, want 1", fk)
+		}
+
+		var parentCount int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM parents`).Scan(&parentCount); err != nil {
+			t.Fatalf("count parents: %v", err)
+		}
+		if parentCount != 1 {
+			t.Errorf("parents count after rollback = %d, want 1", parentCount)
+		}
+
+		var appliedV2 int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations WHERE version = '20260101000002_bad'`).Scan(&appliedV2); err != nil {
+			t.Fatalf("count schema_migrations: %v", err)
+		}
+		if appliedV2 != 0 {
+			t.Errorf("failed migration recorded in schema_migrations: %d", appliedV2)
+		}
+	})
+
+	t.Run("foreign_key_check violation rolls back and restores foreign_keys", func(t *testing.T) {
+		t.Parallel()
+
+		tmpDir := t.TempDir()
+		dbPath := filepath.Join(tmpDir, "cue.db")
+		db, err := database.Open(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("Open() error: %v", err)
+		}
+		defer func() { _ = db.Close() }()
+
+		v1FS := fstest.MapFS{
+			"migrations/20260101000001_init.sql": &fstest.MapFile{Data: []byte(v1SQL)},
+		}
+		if err := database.MigrateFS(ctx, db, dbPath, "", v1FS, logger); err != nil {
+			t.Fatalf("MigrateFS(v1) error: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO parents (id) VALUES (1)`); err != nil {
+			t.Fatalf("seed parent: %v", err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO children (id, parent_id) VALUES (10, 1)`); err != nil {
+			t.Fatalf("seed child: %v", err)
+		}
+
+		v2OrphanFS := fstest.MapFS{
+			"migrations/20260101000001_init.sql": v1FS["migrations/20260101000001_init.sql"],
+			"migrations/20260101000002_orphan.sql": &fstest.MapFile{
+				Data: []byte(`
+PRAGMA foreign_keys = off;
+INSERT INTO children (id, parent_id) VALUES (11, 999);
+PRAGMA foreign_keys = on;
+`),
+			},
+		}
+		err = database.MigrateFS(ctx, db, dbPath, "", v2OrphanFS, logger)
+		if err == nil {
+			t.Fatal("MigrateFS(v2Orphan) expected foreign key violation error, got nil")
+		}
+		if !strings.Contains(err.Error(), "foreign key violation") {
+			t.Errorf("MigrateFS(v2Orphan) error = %v, want foreign key violation", err)
+		}
+
+		var fk int
+		if err := db.QueryRowContext(ctx, `PRAGMA foreign_keys`).Scan(&fk); err != nil {
+			t.Fatalf("query PRAGMA foreign_keys: %v", err)
+		}
+		if fk != 1 {
+			t.Errorf("PRAGMA foreign_keys after FK check failure = %d, want 1", fk)
+		}
+
+		var childCount int
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM children`).Scan(&childCount); err != nil {
+			t.Fatalf("count children: %v", err)
+		}
+		if childCount != 1 {
+			t.Errorf("children count after FK violation rollback = %d, want 1", childCount)
+		}
+	})
+}

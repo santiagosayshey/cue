@@ -7,17 +7,19 @@ package sqlcgen
 
 import (
 	"context"
+	"database/sql"
 
 	database "github.com/santiagosayshey/cue/internal/database"
 )
 
 const findAlbumVariantByDirAndTitle = `-- name: FindAlbumVariantByDirAndTitle :one
-SELECT av.id
+SELECT av.id, av.album_id
 FROM media_files mf
 JOIN tracks t ON t.id = mf.track_id
 JOIN album_variants av ON av.id = t.album_variant_id
+LEFT JOIN album_variant_layers avl ON avl.album_variant_id = av.id AND avl.source = 'file'
 WHERE mf.library_id = ?1
-  AND av.title = ?2
+  AND (av.title = ?2 OR CAST(json_extract(avl.payload, '$.title') AS TEXT) = ?2)
   AND substr(mf.rel_path, 1, length(CAST(?3 AS TEXT))) = CAST(?3 AS TEXT)
   AND instr(substr(mf.rel_path, length(CAST(?3 AS TEXT)) + 1), '/') = 0
 LIMIT 1
@@ -29,29 +31,98 @@ type FindAlbumVariantByDirAndTitleParams struct {
 	DirPrefix  string
 }
 
-func (q *Queries) FindAlbumVariantByDirAndTitle(ctx context.Context, arg FindAlbumVariantByDirAndTitleParams) (string, error) {
+type FindAlbumVariantByDirAndTitleRow struct {
+	ID      string
+	AlbumID string
+}
+
+func (q *Queries) FindAlbumVariantByDirAndTitle(ctx context.Context, arg FindAlbumVariantByDirAndTitleParams) (FindAlbumVariantByDirAndTitleRow, error) {
 	row := q.db.QueryRowContext(ctx, findAlbumVariantByDirAndTitle, arg.LibraryID, arg.AlbumTitle, arg.DirPrefix)
-	var id string
-	err := row.Scan(&id)
-	return id, err
+	var i FindAlbumVariantByDirAndTitleRow
+	err := row.Scan(&i.ID, &i.AlbumID)
+	return i, err
+}
+
+const getAlbumByID = `-- name: GetAlbumByID :one
+SELECT id, title, release_year, genres_json, created_at, updated_at
+FROM albums
+WHERE id = ?
+`
+
+type GetAlbumByIDRow struct {
+	ID          string
+	Title       string
+	ReleaseYear sql.NullInt64
+	GenresJson  string
+	CreatedAt   database.Timestamp
+	UpdatedAt   database.Timestamp
+}
+
+func (q *Queries) GetAlbumByID(ctx context.Context, id string) (GetAlbumByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, getAlbumByID, id)
+	var i GetAlbumByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.Title,
+		&i.ReleaseYear,
+		&i.GenresJson,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getAlbumVariantByID = `-- name: GetAlbumVariantByID :one
+SELECT id, album_id, title, edition, release_year, created_at, updated_at
+FROM album_variants
+WHERE id = ?
+`
+
+type GetAlbumVariantByIDRow struct {
+	ID          string
+	AlbumID     string
+	Title       string
+	Edition     sql.NullString
+	ReleaseYear sql.NullInt64
+	CreatedAt   database.Timestamp
+	UpdatedAt   database.Timestamp
+}
+
+func (q *Queries) GetAlbumVariantByID(ctx context.Context, id string) (GetAlbumVariantByIDRow, error) {
+	row := q.db.QueryRowContext(ctx, getAlbumVariantByID, id)
+	var i GetAlbumVariantByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.AlbumID,
+		&i.Title,
+		&i.Edition,
+		&i.ReleaseYear,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const insertAlbum = `-- name: InsertAlbum :exec
-INSERT INTO albums (id, title, created_at, updated_at)
-VALUES (?, ?, ?, ?)
+INSERT INTO albums (id, title, release_year, genres_json, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?)
 `
 
 type InsertAlbumParams struct {
-	ID        string
-	Title     string
-	CreatedAt database.Timestamp
-	UpdatedAt database.Timestamp
+	ID          string
+	Title       string
+	ReleaseYear sql.NullInt64
+	GenresJson  string
+	CreatedAt   database.Timestamp
+	UpdatedAt   database.Timestamp
 }
 
 func (q *Queries) InsertAlbum(ctx context.Context, arg InsertAlbumParams) error {
 	_, err := q.db.ExecContext(ctx, insertAlbum,
 		arg.ID,
 		arg.Title,
+		arg.ReleaseYear,
+		arg.GenresJson,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -59,16 +130,18 @@ func (q *Queries) InsertAlbum(ctx context.Context, arg InsertAlbumParams) error 
 }
 
 const insertAlbumVariant = `-- name: InsertAlbumVariant :exec
-INSERT INTO album_variants (id, album_id, title, created_at, updated_at)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO album_variants (id, album_id, title, edition, release_year, created_at, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertAlbumVariantParams struct {
-	ID        string
-	AlbumID   string
-	Title     string
-	CreatedAt database.Timestamp
-	UpdatedAt database.Timestamp
+	ID          string
+	AlbumID     string
+	Title       string
+	Edition     sql.NullString
+	ReleaseYear sql.NullInt64
+	CreatedAt   database.Timestamp
+	UpdatedAt   database.Timestamp
 }
 
 func (q *Queries) InsertAlbumVariant(ctx context.Context, arg InsertAlbumVariantParams) error {
@@ -76,6 +149,8 @@ func (q *Queries) InsertAlbumVariant(ctx context.Context, arg InsertAlbumVariant
 		arg.ID,
 		arg.AlbumID,
 		arg.Title,
+		arg.Edition,
+		arg.ReleaseYear,
 		arg.CreatedAt,
 		arg.UpdatedAt,
 	)
@@ -89,7 +164,8 @@ SELECT
   t.title,
   t.disc_number,
   t.track_number,
-  t.duration_ms
+  t.duration_ms,
+  t.genres_json
 FROM tracks t
 JOIN album_variants av ON av.id = t.album_variant_id
 ORDER BY av.album_id ASC, t.disc_number ASC, t.track_number ASC, t.title COLLATE NOCASE ASC, t.id ASC
@@ -102,6 +178,7 @@ type ListAlbumTracksRow struct {
 	DiscNumber  int64
 	TrackNumber int64
 	DurationMs  int64
+	GenresJson  string
 }
 
 func (q *Queries) ListAlbumTracks(ctx context.Context) ([]ListAlbumTracksRow, error) {
@@ -120,6 +197,54 @@ func (q *Queries) ListAlbumTracks(ctx context.Context) ([]ListAlbumTracksRow, er
 			&i.DiscNumber,
 			&i.TrackNumber,
 			&i.DurationMs,
+			&i.GenresJson,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAlbumVariants = `-- name: ListAlbumVariants :many
+SELECT id, album_id, title, edition, release_year, created_at, updated_at
+FROM album_variants
+ORDER BY id ASC
+`
+
+type ListAlbumVariantsRow struct {
+	ID          string
+	AlbumID     string
+	Title       string
+	Edition     sql.NullString
+	ReleaseYear sql.NullInt64
+	CreatedAt   database.Timestamp
+	UpdatedAt   database.Timestamp
+}
+
+func (q *Queries) ListAlbumVariants(ctx context.Context) ([]ListAlbumVariantsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listAlbumVariants)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListAlbumVariantsRow{}
+	for rows.Next() {
+		var i ListAlbumVariantsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AlbumID,
+			&i.Title,
+			&i.Edition,
+			&i.ReleaseYear,
+			&i.CreatedAt,
+			&i.UpdatedAt,
 		); err != nil {
 			return nil, err
 		}
@@ -135,23 +260,34 @@ func (q *Queries) ListAlbumTracks(ctx context.Context) ([]ListAlbumTracksRow, er
 }
 
 const listAlbums = `-- name: ListAlbums :many
-SELECT id, title, created_at, updated_at
+SELECT id, title, release_year, genres_json, created_at, updated_at
 FROM albums
 ORDER BY title COLLATE NOCASE ASC, id ASC
 `
 
-func (q *Queries) ListAlbums(ctx context.Context) ([]Album, error) {
+type ListAlbumsRow struct {
+	ID          string
+	Title       string
+	ReleaseYear sql.NullInt64
+	GenresJson  string
+	CreatedAt   database.Timestamp
+	UpdatedAt   database.Timestamp
+}
+
+func (q *Queries) ListAlbums(ctx context.Context) ([]ListAlbumsRow, error) {
 	rows, err := q.db.QueryContext(ctx, listAlbums)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []Album{}
+	items := []ListAlbumsRow{}
 	for rows.Next() {
-		var i Album
+		var i ListAlbumsRow
 		if err := rows.Scan(
 			&i.ID,
 			&i.Title,
+			&i.ReleaseYear,
+			&i.GenresJson,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -166,4 +302,54 @@ func (q *Queries) ListAlbums(ctx context.Context) ([]Album, error) {
 		return nil, err
 	}
 	return items, nil
+}
+
+const updateAlbumMaterialized = `-- name: UpdateAlbumMaterialized :exec
+UPDATE albums
+SET title = ?, release_year = ?, genres_json = ?, updated_at = ?
+WHERE id = ?
+`
+
+type UpdateAlbumMaterializedParams struct {
+	Title       string
+	ReleaseYear sql.NullInt64
+	GenresJson  string
+	UpdatedAt   database.Timestamp
+	ID          string
+}
+
+func (q *Queries) UpdateAlbumMaterialized(ctx context.Context, arg UpdateAlbumMaterializedParams) error {
+	_, err := q.db.ExecContext(ctx, updateAlbumMaterialized,
+		arg.Title,
+		arg.ReleaseYear,
+		arg.GenresJson,
+		arg.UpdatedAt,
+		arg.ID,
+	)
+	return err
+}
+
+const updateAlbumVariantMaterialized = `-- name: UpdateAlbumVariantMaterialized :exec
+UPDATE album_variants
+SET title = ?, edition = ?, release_year = ?, updated_at = ?
+WHERE id = ?
+`
+
+type UpdateAlbumVariantMaterializedParams struct {
+	Title       string
+	Edition     sql.NullString
+	ReleaseYear sql.NullInt64
+	UpdatedAt   database.Timestamp
+	ID          string
+}
+
+func (q *Queries) UpdateAlbumVariantMaterialized(ctx context.Context, arg UpdateAlbumVariantMaterializedParams) error {
+	_, err := q.db.ExecContext(ctx, updateAlbumVariantMaterialized,
+		arg.Title,
+		arg.Edition,
+		arg.ReleaseYear,
+		arg.UpdatedAt,
+		arg.ID,
+	)
+	return err
 }

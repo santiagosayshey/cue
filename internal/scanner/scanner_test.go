@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -159,6 +160,9 @@ func TestScannerIngestsFixturesAndSkipsUnchanged(t *testing.T) {
 	if flacObs.AlbumTitle != "Test Album" || flacObs.Title != "Silent Track" {
 		t.Errorf("flac obs = (%q, %q), want (Test Album, Silent Track)", flacObs.AlbumTitle, flacObs.Title)
 	}
+	if !reflect.DeepEqual(flacObs.Genres, []string{"Ambient", "Drone"}) {
+		t.Errorf("flac obs Genres = %v, want [Ambient Drone]", flacObs.Genres)
+	}
 
 	mp3Obs, ok := byPath["loose/silent.mp3"]
 	if !ok {
@@ -224,5 +228,44 @@ func TestNormalizeMetadataFallbacksAndTrackParsing(t *testing.T) {
 	}
 	if root.DiscNumber != 1 || root.TrackNumber != 0 {
 		t.Errorf("root disc/track = (%d, %d), want (1, 0)", root.DiscNumber, root.TrackNumber)
+	}
+}
+
+func TestNormalizeMetadataReleaseYearAndGenres(t *testing.T) {
+	t.Parallel()
+
+	yearCases := []struct {
+		name string
+		tags map[string][]string
+		want int
+	}{
+		{name: "plain DATE 4-digit", tags: map[string][]string{"DATE": {"1989"}}, want: 1989},
+		{name: "ISO DATE", tags: map[string][]string{"DATE": {"1989-04-17"}}, want: 1989},
+		{name: "YEAR fallback", tags: map[string][]string{"YEAR": {" 2008 "}}, want: 2008},
+		{name: "DATE wins over YEAR", tags: map[string][]string{"DATE": {"1989-04"}, "YEAR": {"2008"}}, want: 1989},
+		{name: "invalid DATE falls back to YEAR", tags: map[string][]string{"DATE": {"unknown"}, "YEAR": {"1994"}}, want: 1994},
+		{name: "zero year ignored", tags: map[string][]string{"DATE": {"0000"}}, want: 0},
+		{name: "short year ignored", tags: map[string][]string{"DATE": {"89"}}, want: 0},
+		{name: "five digit year ignored", tags: map[string][]string{"DATE": {"19899"}}, want: 0},
+		{name: "missing year", tags: map[string][]string{}, want: 0},
+	}
+	for _, tc := range yearCases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			obs := scanner.NormalizeMetadata("lib", "a/01.flac", 10, 20, scanner.AudioMetadata{Tags: tc.tags})
+			if obs.ReleaseYear != tc.want {
+				t.Errorf("ReleaseYear = %d, want %d", obs.ReleaseYear, tc.want)
+			}
+		})
+	}
+
+	genreObs := scanner.NormalizeMetadata("lib", "a/01.flac", 10, 20, scanner.AudioMetadata{
+		Tags: map[string][]string{
+			"GENRE": {" Ambient ", "", "Drone", "ambient", "   ", "DRONE", "Post-Rock"},
+		},
+	})
+	wantGenres := []string{"Ambient", "Drone", "Post-Rock"}
+	if !reflect.DeepEqual(genreObs.Genres, wantGenres) {
+		t.Errorf("Genres = %v, want %v", genreObs.Genres, wantGenres)
 	}
 }

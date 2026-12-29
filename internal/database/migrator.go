@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -181,8 +182,26 @@ func createBackup(ctx context.Context, db *sql.DB, dbPath string, backupDir stri
 	return backupPath, nil
 }
 
-func applyMigration(ctx context.Context, db *sql.DB, m migrationFile) error {
-	tx, err := db.BeginTx(ctx, nil)
+func applyMigration(ctx context.Context, db *sql.DB, m migrationFile) (retErr error) {
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire migration connection %q: %w", m.version, err)
+	}
+	defer func() { _ = conn.Close() }()
+
+	disableFK := needsForeignKeysDisabled(m.sql)
+	if disableFK {
+		if _, err := conn.ExecContext(ctx, `PRAGMA foreign_keys = OFF`); err != nil {
+			return fmt.Errorf("disable foreign_keys for migration %q: %w", m.version, err)
+		}
+		defer func() {
+			if _, restoreErr := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`); restoreErr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("restore foreign_keys for migration %q: %w", m.version, restoreErr))
+			}
+		}()
+	}
+
+	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin migration %q: %w", m.version, err)
 	}
@@ -190,6 +209,11 @@ func applyMigration(ctx context.Context, db *sql.DB, m migrationFile) error {
 
 	if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 		return fmt.Errorf("exec migration %q: %w", m.version, err)
+	}
+	if disableFK {
+		if err := checkForeignKeys(ctx, tx, m.version); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.ExecContext(
 		ctx,
@@ -201,6 +225,37 @@ func applyMigration(ctx context.Context, db *sql.DB, m migrationFile) error {
 	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit migration %q: %w", m.version, err)
+	}
+	return nil
+}
+
+func needsForeignKeysDisabled(rawSQL string) bool {
+	for line := range strings.SplitSeq(rawSQL, "\n") {
+		trimmed := strings.ToLower(strings.TrimSpace(line))
+		if trimmed == "pragma foreign_keys = off;" || trimmed == "pragma foreign_keys = 0;" {
+			return true
+		}
+	}
+	return false
+}
+
+func checkForeignKeys(ctx context.Context, tx *sql.Tx, version string) error {
+	rows, err := tx.QueryContext(ctx, `PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("foreign_key_check for migration %q: %w", version, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	if rows.Next() {
+		var table, parent string
+		var rowid, fkid sql.NullInt64
+		if scanErr := rows.Scan(&table, &rowid, &parent, &fkid); scanErr != nil {
+			return fmt.Errorf("foreign key violation in migration %q: %w", version, scanErr)
+		}
+		return fmt.Errorf("foreign key violation in migration %q: table=%s parent=%s", version, table, parent)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate foreign_key_check for migration %q: %w", version, err)
 	}
 	return nil
 }
