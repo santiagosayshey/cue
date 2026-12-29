@@ -104,3 +104,48 @@ CREATE TABLE track_layers (
   updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z'),
   PRIMARY KEY (track_id, source)
 ) STRICT;
+
+CREATE TABLE artists (
+  id TEXT PRIMARY KEY CHECK (id GLOB 'art_*' AND length(id) = 30),
+  name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+  normalized_name TEXT NOT NULL CHECK (length(trim(normalized_name)) > 0 AND normalized_name = lower(trim(normalized_name))),
+  sort_name TEXT NOT NULL CHECK (length(trim(sort_name)) > 0),
+  kind TEXT NOT NULL DEFAULT 'unknown' CHECK (kind IN ('person', 'group', 'persona', 'unknown')),
+  created_at TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??.???Z'),
+  updated_at TEXT NOT NULL CHECK (updated_at GLOB '????-??-??T??:??:??.???Z')
+) STRICT;
+
+CREATE INDEX idx_artists_normalized_name ON artists (normalized_name);
+
+CREATE TABLE artist_relations (
+  source_artist_id TEXT NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+  target_artist_id TEXT NOT NULL REFERENCES artists(id) ON DELETE CASCADE,
+  relation TEXT NOT NULL CHECK (relation IN ('member', 'persona')),
+  created_at TEXT NOT NULL CHECK (created_at GLOB '????-??-??T??:??:??.???Z'),
+  PRIMARY KEY (source_artist_id, target_artist_id, relation),
+  CHECK (source_artist_id != target_artist_id)
+) STRICT;
+
+CREATE INDEX idx_artist_relations_target_artist_id ON artist_relations (target_artist_id);
+
+CREATE TABLE track_credits (
+  track_id TEXT NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  artist_id TEXT NOT NULL REFERENCES artists(id) ON DELETE RESTRICT,
+  role TEXT NOT NULL CHECK (role IN (
+    'primary',
+    'featured',
+    'guest',
+    'producer',
+    'engineer',
+    'mixer',
+    'composer',
+    'lyricist',
+    'conductor',
+    'remixer'
+  )),
+  position INTEGER NOT NULL CHECK (position >= 0),
+  PRIMARY KEY (track_id, artist_id, role)
+) STRICT;
+
+CREATE INDEX idx_track_credits_track_order ON track_credits (track_id, position, artist_id);
+CREATE INDEX idx_track_credits_artist_role ON track_credits (artist_id, role, track_id);

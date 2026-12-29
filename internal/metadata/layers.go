@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+
+	"github.com/santiagosayshey/cue/internal/credits"
 )
 
 const (
@@ -136,10 +138,11 @@ func (l SongLayer) Normalize() SongLayer {
 
 // TrackLayer is a sparse metadata overlay for a track on an album variant.
 type TrackLayer struct {
-	Title       Field[string]   `json:"title,omitzero"`
-	DiscNumber  Field[int64]    `json:"disc_number,omitzero"`
-	TrackNumber Field[int64]    `json:"track_number,omitzero"`
-	Genres      Field[[]string] `json:"genres,omitzero"`
+	Title       Field[string]          `json:"title,omitzero"`
+	DiscNumber  Field[int64]           `json:"disc_number,omitzero"`
+	TrackNumber Field[int64]           `json:"track_number,omitzero"`
+	Genres      Field[[]string]        `json:"genres,omitzero"`
+	Credits     Field[[]credits.Entry] `json:"credits,omitzero"`
 }
 
 // Validate enforces required-field and value invariants for a TrackLayer.
@@ -153,10 +156,13 @@ func (l TrackLayer) Validate() error {
 	if err := validateRequiredInt64Min("track_number", l.TrackNumber, 0); err != nil {
 		return err
 	}
-	return validateOptionalGenres(l.Genres)
+	if err := validateOptionalGenres(l.Genres); err != nil {
+		return err
+	}
+	return validateOptionalCredits(l.Credits)
 }
 
-// Normalize returns a canonicalized copy of l with trimmed strings and normalized genres.
+// Normalize returns a canonicalized copy of l with trimmed strings, normalized genres, and normalized credits.
 func (l TrackLayer) Normalize() TrackLayer {
 	out := l
 	if out.Title.State == FieldSet {
@@ -164,6 +170,9 @@ func (l TrackLayer) Normalize() TrackLayer {
 	}
 	if out.Genres.State == FieldSet {
 		out.Genres.Value = NormalizeGenres(out.Genres.Value)
+	}
+	if out.Credits.State == FieldSet {
+		out.Credits.Value = credits.Normalize(out.Credits.Value)
 	}
 	return out
 }
@@ -234,5 +243,19 @@ func validateOptionalGenres(f Field[[]string]) error {
 		return nil
 	default:
 		return fmt.Errorf("%w: invalid state for \"genres\"", ErrInvalidLayer)
+	}
+}
+
+func validateOptionalCredits(f Field[[]credits.Entry]) error {
+	switch f.State {
+	case FieldUnset, FieldClear:
+		return nil
+	case FieldSet:
+		if err := credits.Validate(f.Value); err != nil {
+			return fmt.Errorf("%w: credits: %w", ErrInvalidLayer, err)
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: invalid state for \"credits\"", ErrInvalidLayer)
 	}
 }

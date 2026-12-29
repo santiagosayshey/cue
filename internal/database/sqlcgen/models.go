@@ -48,6 +48,23 @@ type AppMetum struct {
 	Value string
 }
 
+type Artist struct {
+	ID             string
+	Name           string
+	NormalizedName string
+	SortName       string
+	Kind           string
+	CreatedAt      database.Timestamp
+	UpdatedAt      database.Timestamp
+}
+
+type ArtistRelation struct {
+	SourceArtistID string
+	TargetArtistID string
+	Relation       string
+	CreatedAt      database.Timestamp
+}
+
 type Library struct {
 	ID        string
 	RootPath  string
@@ -96,6 +113,13 @@ type Track struct {
 	CreatedAt      database.Timestamp
 	UpdatedAt      database.Timestamp
 	GenresJson     string
+}
+
+type TrackCredit struct {
+	TrackID  string
+	ArtistID string
+	Role     string
+	Position int64
 }
 
 type TrackLayer struct {

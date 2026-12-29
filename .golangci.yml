@@ -100,6 +100,14 @@ linters:
               desc: "metadata package must not depend on HTTP transport"
             - pkg: "database/sql"
               desc: "metadata package must not depend on SQL"
+        credits-domain:
+          files:
+            - "**/internal/credits/**"
+          deny:
+            - pkg: "net/http"
+              desc: "credits package must not depend on HTTP transport"
+            - pkg: "database/sql"
+              desc: "credits package must not depend on SQL"
         contract-tests:
           files:
             - "**/tests/contract/**"

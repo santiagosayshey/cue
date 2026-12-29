@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/santiagosayshey/cue/internal/credits"
 	"github.com/santiagosayshey/cue/internal/metadata"
 )
 
@@ -328,5 +329,106 @@ func TestValidatePriorityAndSource(t *testing.T) {
 		if err := metadata.ValidatePriority(p); !errors.Is(err, metadata.ErrInvalidPriority) {
 			t.Errorf("ValidatePriority(%v) = %v, want ErrInvalidPriority", p, err)
 		}
+	}
+}
+
+func TestTrackLayerCreditsJSONMergeAndValidation(t *testing.T) {
+	t.Parallel()
+
+	// 1. 3-state JSON Merge Patch round-trip: unset omitted, clear -> null, Set(nil) -> [].
+	empty := metadata.TrackLayer{}
+	rawEmpty, err := json.Marshal(empty)
+	if err != nil {
+		t.Fatalf("marshal empty TrackLayer: %v", err)
+	}
+	if string(rawEmpty) != `{}` {
+		t.Errorf("empty TrackLayer = %s, want {}", string(rawEmpty))
+	}
+
+	cleared := metadata.TrackLayer{Credits: metadata.Clear[[]credits.Entry]()}
+	rawCleared, err := json.Marshal(cleared)
+	if err != nil {
+		t.Fatalf("marshal cleared credits: %v", err)
+	}
+	if string(rawCleared) != `{"credits":null}` {
+		t.Errorf("cleared TrackLayer = %s, want {\"credits\":null}", string(rawCleared))
+	}
+	var decodedCleared metadata.TrackLayer
+	if err := json.Unmarshal(rawCleared, &decodedCleared); err != nil {
+		t.Fatalf("unmarshal cleared credits: %v", err)
+	}
+	if decodedCleared.Credits.State != metadata.FieldClear {
+		t.Errorf("decodedCleared.Credits.State = %v, want FieldClear", decodedCleared.Credits.State)
+	}
+
+	emptySet := metadata.TrackLayer{Credits: metadata.Set[[]credits.Entry](nil)}
+	rawEmptySet, err := json.Marshal(emptySet)
+	if err != nil {
+		t.Fatalf("marshal Set(nil) credits: %v", err)
+	}
+	if string(rawEmptySet) != `{"credits":[]}` {
+		t.Errorf("Set(nil) TrackLayer = %s, want {\"credits\":[]}", string(rawEmptySet))
+	}
+	var decodedEmptySet metadata.TrackLayer
+	if err := json.Unmarshal(rawEmptySet, &decodedEmptySet); err != nil {
+		t.Fatalf("unmarshal Set(nil) credits: %v", err)
+	}
+	if decodedEmptySet.Credits.State != metadata.FieldSet || len(decodedEmptySet.Credits.Value) != 0 {
+		t.Errorf("decodedEmptySet.Credits = %+v, want FieldSet([])", decodedEmptySet.Credits)
+	}
+
+	// 2. List replacement as a unit across priority layers, fallthrough when unset, clear stops fallthrough.
+	fileCredits := []credits.Entry{
+		{ArtistID: "art_01", Role: credits.RolePrimary, Position: 0},
+		{ArtistID: "art_02", Role: credits.RoleFeatured, Position: 1},
+	}
+	userCredits := []credits.Entry{
+		{ArtistID: "art_03", Role: credits.RoleGuest, Position: 0},
+	}
+
+	mergedReplace := metadata.MergeTrack(map[string]metadata.TrackLayer{
+		"file": {Title: metadata.Set("Song"), Credits: metadata.Set(fileCredits)},
+		"user": {Credits: metadata.Set(userCredits)},
+	}, []string{"user", "file"})
+	if !reflect.DeepEqual(mergedReplace.Credits, userCredits) {
+		t.Errorf("mergedReplace.Credits = %+v, want %+v", mergedReplace.Credits, userCredits)
+	}
+
+	mergedFallthrough := metadata.MergeTrack(map[string]metadata.TrackLayer{
+		"file": {Title: metadata.Set("Song"), Credits: metadata.Set(fileCredits)},
+		"user": {Title: metadata.Set("Song (Edited)")},
+	}, []string{"user", "file"})
+	if !reflect.DeepEqual(mergedFallthrough.Credits, fileCredits) {
+		t.Errorf("mergedFallthrough.Credits = %+v, want %+v", mergedFallthrough.Credits, fileCredits)
+	}
+
+	mergedClear := metadata.MergeTrack(map[string]metadata.TrackLayer{
+		"file": {Title: metadata.Set("Song"), Credits: metadata.Set(fileCredits)},
+		"user": {Credits: metadata.Clear[[]credits.Entry]()},
+	}, []string{"user", "file"})
+	if mergedClear.Credits == nil || len(mergedClear.Credits) != 0 {
+		t.Errorf("mergedClear.Credits = %#v, want non-nil empty slice", mergedClear.Credits)
+	}
+
+	// 3. Invalid credits rejected on TrackLayer.Validate() and ResolvedTrack.Validate().
+	invalidCredits := []credits.Entry{
+		{ArtistID: "art_01", Role: credits.RolePrimary, Position: 0},
+		{ArtistID: "art_02", Role: credits.RoleGuest, Position: 1},
+	}
+	invalidLayer := metadata.TrackLayer{Credits: metadata.Set(invalidCredits)}
+	err = invalidLayer.Validate()
+	if !errors.Is(err, metadata.ErrInvalidLayer) || !errors.Is(err, credits.ErrInvalidCredit) {
+		t.Errorf("invalidLayer.Validate() = %v, want ErrInvalidLayer + ErrInvalidCredit", err)
+	}
+
+	resolvedInvalid := metadata.MergeTrack(map[string]metadata.TrackLayer{
+		"user": invalidLayer,
+	}, []string{"user", "file"})
+	if err := resolvedInvalid.Validate(); !errors.Is(err, credits.ErrInvalidCredit) {
+		t.Errorf("resolvedInvalid.Validate() = %v, want ErrInvalidCredit", err)
+	}
+
+	if err := (metadata.TrackLayer{Credits: metadata.Clear[[]credits.Entry]()}).Validate(); err != nil {
+		t.Errorf("TrackLayer with cleared credits unexpected Validate() error: %v", err)
 	}
 }

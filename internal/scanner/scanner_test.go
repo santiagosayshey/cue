@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/santiagosayshey/cue/internal/config"
+	"github.com/santiagosayshey/cue/internal/credits"
 	"github.com/santiagosayshey/cue/internal/scanner"
 )
 
@@ -163,6 +164,15 @@ func TestScannerIngestsFixturesAndSkipsUnchanged(t *testing.T) {
 	if !reflect.DeepEqual(flacObs.Genres, []string{"Ambient", "Drone"}) {
 		t.Errorf("flac obs Genres = %v, want [Ambient Drone]", flacObs.Genres)
 	}
+	// silent.flac sets ALBUMARTIST="Album Artist" with ARTIST=["Artist One", "Artist Two"],
+	// so zero overlap maps both performing artists to guest credits.
+	wantFlacCredits := []credits.RawCredit{
+		{ArtistName: "Artist One", Role: credits.RoleGuest, Position: 0},
+		{ArtistName: "Artist Two", Role: credits.RoleGuest, Position: 1},
+	}
+	if !reflect.DeepEqual(flacObs.Credits, wantFlacCredits) {
+		t.Errorf("flac obs Credits = %+v, want %+v", flacObs.Credits, wantFlacCredits)
+	}
 
 	mp3Obs, ok := byPath["loose/silent.mp3"]
 	if !ok {
@@ -170,6 +180,12 @@ func TestScannerIngestsFixturesAndSkipsUnchanged(t *testing.T) {
 	}
 	if mp3Obs.AlbumTitle != "Test Album" || mp3Obs.Title != "Silent MP3" {
 		t.Errorf("mp3 obs = (%q, %q), want (Test Album, Silent MP3)", mp3Obs.AlbumTitle, mp3Obs.Title)
+	}
+	wantMP3Credits := []credits.RawCredit{
+		{ArtistName: "Artist One", Role: credits.RolePrimary, Position: 0},
+	}
+	if !reflect.DeepEqual(mp3Obs.Credits, wantMP3Credits) {
+		t.Errorf("mp3 obs Credits = %+v, want %+v", mp3Obs.Credits, wantMP3Credits)
 	}
 
 	// Second scan with matching {size, mtime} skips both files without re-ingesting.
@@ -267,5 +283,41 @@ func TestNormalizeMetadataReleaseYearAndGenres(t *testing.T) {
 	wantGenres := []string{"Ambient", "Drone", "Post-Rock"}
 	if !reflect.DeepEqual(genreObs.Genres, wantGenres) {
 		t.Errorf("Genres = %v, want %v", genreObs.Genres, wantGenres)
+	}
+}
+
+func TestNormalizeMetadataCredits(t *testing.T) {
+	t.Parallel()
+
+	obs := scanner.NormalizeMetadata("lib", "blonde/09_solo_reprise.flac", 10, 20, scanner.AudioMetadata{
+		Tags: map[string][]string{
+			"ALBUM":       {"Blonde"},
+			"TITLE":       {"Solo (Reprise)"},
+			"ALBUMARTIST": {"Frank Ocean"},
+			"ARTIST":      {"André 3000"},
+			"PRODUCER":    {"James Blake"},
+		},
+	})
+	want := []credits.RawCredit{
+		{ArtistName: "André 3000", Role: credits.RoleGuest, Position: 0},
+		{ArtistName: "James Blake", Role: credits.RoleProducer, Position: 1},
+	}
+	if !reflect.DeepEqual(obs.Credits, want) {
+		t.Errorf("Credits = %+v, want %+v", obs.Credits, want)
+	}
+
+	compObs := scanner.NormalizeMetadata("lib", "ost/01.flac", 10, 20, scanner.AudioMetadata{
+		Tags: map[string][]string{
+			"COMPILATION": {"1"},
+			"ALBUMARTIST": {"Various Artists"},
+			"ARTIST":      {"Jack Black feat. Kyle Gass"},
+		},
+	})
+	wantComp := []credits.RawCredit{
+		{ArtistName: "Jack Black", Role: credits.RoleGuest, Position: 0},
+		{ArtistName: "Kyle Gass", Role: credits.RoleFeatured, Position: 1},
+	}
+	if !reflect.DeepEqual(compObs.Credits, wantComp) {
+		t.Errorf("comp Credits = %+v, want %+v", compObs.Credits, wantComp)
 	}
 }
