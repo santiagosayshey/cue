@@ -125,15 +125,8 @@ func splitArtistFeatures(raw string) (string, []string) {
 			}
 		}
 		if i > 0 && isSpaceByte(s[i-1]) {
-			if markerLen := matchFeatureKeyword(s[i:]); markerLen > 0 {
-				rest := strings.TrimSpace(s[i+markerLen:])
-				if rest != "" {
-					subMain, subFeat := splitArtistFeatures(rest)
-					if subMain != "" {
-						featured = append(featured, subMain)
-					}
-					featured = append(featured, subFeat...)
-				}
+			if feat, ok := extractInlineFeature(s[i:]); ok {
+				featured = append(featured, feat...)
 				break
 			}
 		}
@@ -143,6 +136,24 @@ func splitArtistFeatures(raw string) (string, []string) {
 
 	main := cleanArtistFragment(mainBuilder.String())
 	return main, featured
+}
+
+func extractInlineFeature(tail string) ([]string, bool) {
+	markerLen := matchFeatureKeyword(tail)
+	if markerLen == 0 {
+		return nil, false
+	}
+	rest := strings.TrimSpace(tail[markerLen:])
+	if rest == "" {
+		return nil, true
+	}
+	var featured []string
+	subMain, subFeat := splitArtistFeatures(rest)
+	if subMain != "" {
+		featured = append(featured, subMain)
+	}
+	featured = append(featured, subFeat...)
+	return featured, true
 }
 
 func extractBracketedFeature(s string, openIdx int) ([]string, int, bool) {

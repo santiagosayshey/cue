@@ -916,6 +916,9 @@ func TestWriterCreditsMaterializationOverridesClearsAndRecompute(t *testing.T) {
 			}
 			out = append(out, r)
 		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("iterate track_credits(%s): %v", trackID, err)
+		}
 		return out
 	}
 

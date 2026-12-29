@@ -10,11 +10,25 @@ components:
           type:
             - array
             - "null"
+        guest_artists:
+          description: Guest artists derived strictly from track credits.
+          items:
+            $ref: "#/components/schemas/ArtistRefItem"
+          type:
+            - array
+            - "null"
         id:
           description: Prefixed album ULID.
           examples:
             - alb_01J00000000000000000000000
           type: string
+        primary_artists:
+          description: Primary artists derived strictly from track credits.
+          items:
+            $ref: "#/components/schemas/ArtistRefItem"
+          type:
+            - array
+            - "null"
         release_year:
           description: Resolved 4-digit release year, if known.
           examples:
@@ -37,7 +51,150 @@ components:
         - id
         - title
         - genres
+        - primary_artists
+        - guest_artists
         - tracks
+      type: object
+    ArtistDetail:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/cue/schemas/ArtistDetail.json
+          format: uri
+          readOnly: true
+          type: string
+        albums:
+          description: Main discography albums where this artist holds at least one primary track credit.
+          items:
+            $ref: "#/components/schemas/AlbumItem"
+          type:
+            - array
+            - "null"
+        appears_on:
+          description: Albums where this artist holds featured or guest credits and zero primary credits.
+          items:
+            $ref: "#/components/schemas/AlbumItem"
+          type:
+            - array
+            - "null"
+        id:
+          description: Prefixed artist ULID.
+          examples:
+            - art_01J00000000000000000000000
+          type: string
+        kind:
+          description: Artist graph node kind (person, group, persona, unknown).
+          examples:
+            - group
+          type: string
+        name:
+          description: Artist display name.
+          examples:
+            - Pixies
+          type: string
+        relations:
+          description: Graph relations connecting this artist to people, groups, or personas.
+          items:
+            $ref: "#/components/schemas/ArtistRelationItem"
+          type:
+            - array
+            - "null"
+        sort_name:
+          description: Sort key for artist ordering.
+          examples:
+            - Pixies
+          type: string
+      required:
+        - id
+        - name
+        - sort_name
+        - kind
+        - relations
+        - albums
+        - appears_on
+      type: object
+    ArtistItem:
+      additionalProperties: false
+      properties:
+        id:
+          description: Prefixed artist ULID.
+          examples:
+            - art_01J00000000000000000000000
+          type: string
+        kind:
+          description: Artist graph node kind (person, group, persona, unknown).
+          examples:
+            - group
+          type: string
+        name:
+          description: Artist display name.
+          examples:
+            - Pixies
+          type: string
+        sort_name:
+          description: Sort key for artist ordering.
+          examples:
+            - Pixies
+          type: string
+      required:
+        - id
+        - name
+        - sort_name
+        - kind
+      type: object
+    ArtistRefItem:
+      additionalProperties: false
+      properties:
+        id:
+          description: Prefixed artist ULID.
+          examples:
+            - art_01J00000000000000000000000
+          type: string
+        name:
+          description: Artist display name.
+          examples:
+            - Pixies
+          type: string
+      required:
+        - id
+        - name
+      type: object
+    ArtistRelationItem:
+      additionalProperties: false
+      properties:
+        artist_id:
+          description: Related artist ULID.
+          examples:
+            - art_01J00000000000000000000000
+          type: string
+        artist_name:
+          description: Related artist display name.
+          examples:
+            - Charles Thompson
+          type: string
+        direction:
+          description: Edge direction relative to the requested artist (outgoing, incoming).
+          examples:
+            - incoming
+          type: string
+        kind:
+          description: Related artist kind (person, group, persona, unknown).
+          examples:
+            - person
+          type: string
+        relation:
+          description: Relation type (member, persona).
+          examples:
+            - member
+          type: string
+      required:
+        - artist_id
+        - artist_name
+        - kind
+        - relation
+        - direction
       type: object
     ErrorDetail:
       additionalProperties: false
@@ -136,9 +293,66 @@ components:
       required:
         - items
       type: object
+    ListArtistsResponseBody:
+      additionalProperties: false
+      properties:
+        $schema:
+          description: A URL to the JSON Schema for this object.
+          examples:
+            - https://example.com/api/cue/schemas/ListArtistsResponseBody.json
+          format: uri
+          readOnly: true
+          type: string
+        items:
+          description: Artists ordered by sort name, name, and ID.
+          items:
+            $ref: "#/components/schemas/ArtistItem"
+          type:
+            - array
+            - "null"
+      required:
+        - items
+      type: object
+    TrackCreditItem:
+      additionalProperties: false
+      properties:
+        artist_id:
+          description: Prefixed artist ULID.
+          examples:
+            - art_01J00000000000000000000000
+          type: string
+        artist_name:
+          description: Artist display name.
+          examples:
+            - Pixies
+          type: string
+        position:
+          description: 0-indexed explicit billing position.
+          examples:
+            - 0
+          format: int64
+          type: integer
+        role:
+          description: Credit role (primary, featured, guest, producer, engineer, mixer, composer, lyricist, conductor, remixer).
+          examples:
+            - primary
+          type: string
+      required:
+        - artist_id
+        - artist_name
+        - role
+        - position
+      type: object
     TrackItem:
       additionalProperties: false
       properties:
+        credits:
+          description: Ordered artist credits on this track.
+          items:
+            $ref: "#/components/schemas/TrackCreditItem"
+          type:
+            - array
+            - "null"
         disc_number:
           description: 1-indexed disc number.
           examples:
@@ -181,6 +395,7 @@ components:
         - track_number
         - duration_ms
         - genres
+        - credits
       type: object
     TriggerScanResponseBody:
       additionalProperties: false
@@ -228,7 +443,7 @@ paths:
         - system
   /api/cue/v1/albums:
     get:
-      description: Returns canonical albums and their ordered tracks.
+      description: Returns canonical albums, derived primary and guest artists, and ordered tracks with credits.
       operationId: list-albums
       responses:
         "200":
@@ -244,6 +459,56 @@ paths:
                 $ref: "#/components/schemas/ErrorModel"
           description: Error
       summary: List albums
+      tags:
+        - library
+  /api/cue/v1/artists:
+    get:
+      description: Returns artists ordered by sort name, display name, and ID.
+      operationId: list-artists
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ListArtistsResponseBody"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: List artists
+      tags:
+        - library
+  /api/cue/v1/artists/{id}:
+    get:
+      description: Returns artist metadata, graph relations, primary discography albums, and appears_on albums.
+      operationId: get-artist
+      parameters:
+        - description: Prefixed artist ULID (art_...).
+          in: path
+          name: id
+          required: true
+          schema:
+            description: Prefixed artist ULID (art_...).
+            examples:
+              - art_01J00000000000000000000000
+            type: string
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArtistDetail"
+          description: OK
+        default:
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ErrorModel"
+          description: Error
+      summary: Get artist detail
       tags:
         - library
   /api/cue/v1/scans:
