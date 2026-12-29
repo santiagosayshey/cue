@@ -21,6 +21,8 @@ const (
 	PrefixTrack = "trk_"
 	// PrefixMediaFile is the ID prefix for media_files rows.
 	PrefixMediaFile = "fil_"
+	// PrefixArtist is the ID prefix for artists rows.
+	PrefixArtist = "art_"
 )
 
 // IDGenerator produces thread-safe, monotonic prefixed ULIDs without package globals.
@@ -81,4 +83,9 @@ func (g *IDGenerator) NewTrackID() (string, error) {
 // NewMediaFileID generates a prefixed media file ID (fil_...).
 func (g *IDGenerator) NewMediaFileID() (string, error) {
 	return g.New(PrefixMediaFile)
+}
+
+// NewArtistID generates a prefixed artist ID (art_...).
+func (g *IDGenerator) NewArtistID() (string, error) {
+	return g.New(PrefixArtist)
 }

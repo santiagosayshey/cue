@@ -1,6 +1,10 @@
 package metadata
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/santiagosayshey/cue/internal/credits"
+)
 
 // ResolvedAlbum holds the materialized album fields produced by merging layers.
 type ResolvedAlbum struct {
@@ -27,6 +31,12 @@ type ResolvedTrack struct {
 	DiscNumber  int64
 	TrackNumber int64
 	Genres      []string
+	Credits     []credits.Entry
+}
+
+// Validate checks resolved track invariants (including merged track credit rules).
+func (r ResolvedTrack) Validate() error {
+	return credits.Validate(r.Credits)
 }
 
 // MergeAlbum resolves album fields across layers ordered from highest to lowest priority.
@@ -126,13 +136,14 @@ func MergeSongWithFallback(layers map[string]SongLayer, priority []string, fallb
 }
 
 // MergeTrack resolves track fields across layers ordered from highest to lowest priority.
+// Optional clearable fields (Genres, Credits) resolve strictly from layers.
 func MergeTrack(layers map[string]TrackLayer, priority []string) ResolvedTrack {
 	return MergeTrackWithFallback(layers, priority, "", 1, 0)
 }
 
 // MergeTrackWithFallback resolves track fields across layers and falls back to the provided
 // required identity fields only when no layer in priority sets them.
-// Optional fields (Genres) always resolve strictly from layers.
+// Optional clearable fields (Genres, Credits) always resolve strictly from layers.
 func MergeTrackWithFallback(
 	layers map[string]TrackLayer,
 	priority []string,
@@ -145,6 +156,7 @@ func MergeTrackWithFallback(
 		DiscNumber:  fallbackDisc,
 		TrackNumber: fallbackTrack,
 		Genres:      []string{},
+		Credits:     []credits.Entry{},
 	}
 
 	if f := resolveField(priority, func(src string) Field[string] {
@@ -171,6 +183,12 @@ func MergeTrackWithFallback(
 		return layers[src].Genres
 	}); f.State == FieldSet {
 		out.Genres = NormalizeGenres(f.Value)
+	}
+
+	if f := resolveField(priority, func(src string) Field[[]credits.Entry] {
+		return layers[src].Credits
+	}); f.State == FieldSet {
+		out.Credits = credits.Normalize(f.Value)
 	}
 
 	return out

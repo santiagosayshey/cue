@@ -45,6 +45,7 @@ type testEnv struct {
 	MediaDir  string
 	API       *api.Server
 	Queue     *jobs.Queue
+	Writer    *writer.Writer
 	Logs      *syncBuffer
 }
 
@@ -131,6 +132,7 @@ func newTestEnv(t *testing.T, opts ...testEnvOption) *testEnv {
 		DB:          database.NewHealthChecker(cueDB.Read),
 		Jobs:        queue,
 		Albums:      api.NewSQLAlbumStore(cueDB.Read),
+		Artists:     api.NewSQLArtistStore(cueDB.Read),
 		Scans:       queue,
 		Streamer:    audioStreamer,
 		DocsEnabled: envCfg.docsEnabled,
@@ -160,6 +162,7 @@ func newTestEnv(t *testing.T, opts ...testEnvOption) *testEnv {
 		MediaDir:  mediaDir,
 		API:       apiServer,
 		Queue:     queue,
+		Writer:    w,
 		Logs:      logs,
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 )
 
@@ -51,14 +52,14 @@ func (f Field[T]) IsZero() bool {
 }
 
 // MarshalJSON encodes FieldClear as JSON null and FieldSet as the JSON value.
-// For []string slices in FieldSet state, a nil slice encodes as [] so it never
+// For slice values in FieldSet state, a nil slice encodes as [] so it never
 // round-trips ambiguously as FieldClear (null).
 func (f Field[T]) MarshalJSON() ([]byte, error) {
 	switch f.State {
 	case FieldUnset, FieldClear:
 		return []byte("null"), nil
 	case FieldSet:
-		if s, ok := any(f.Value).([]string); ok && s == nil {
+		if rv := reflect.ValueOf(f.Value); rv.Kind() == reflect.Slice && rv.IsNil() {
 			return []byte("[]"), nil
 		}
 		return json.Marshal(f.Value)

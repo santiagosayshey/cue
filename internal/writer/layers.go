@@ -394,6 +394,15 @@ func (w *Writer) applyTrackAndSongFileLayers(
 	if len(obs.Genres) > 0 {
 		trkLayer.Genres = metadata.Set(obs.Genres)
 	}
+	if len(obs.Credits) > 0 {
+		resolvedCredits, err := w.resolveRawCredits(ctx, q, obs.Credits, now)
+		if err != nil {
+			return fmt.Errorf("resolve track credits %q: %w", trackID, err)
+		}
+		if len(resolvedCredits) > 0 {
+			trkLayer.Credits = metadata.Set(resolvedCredits)
+		}
+	}
 	trkPayload, err := marshalLayer(trkLayer.Normalize())
 	if err != nil {
 		return fmt.Errorf("marshal track file layer: %w", err)
@@ -895,6 +904,9 @@ func writeResolvedTrack(
 	resolved metadata.ResolvedTrack,
 	now database.Timestamp,
 ) error {
+	if err := resolved.Validate(); err != nil {
+		return fmt.Errorf("validate resolved track %q: %w", trackID, err)
+	}
 	genresJSON, err := encodeGenresJSON(resolved.Genres)
 	if err != nil {
 		return fmt.Errorf("encode track genres %q: %w", trackID, err)
@@ -908,6 +920,19 @@ func writeResolvedTrack(
 		ID:          trackID,
 	}); err != nil {
 		return fmt.Errorf("update materialized track %q: %w", trackID, err)
+	}
+	if err := q.DeleteTrackCreditsByTrackID(ctx, trackID); err != nil {
+		return fmt.Errorf("clear track_credits %q: %w", trackID, err)
+	}
+	for _, entry := range resolved.Credits {
+		if err := q.InsertTrackCredit(ctx, sqlcgen.InsertTrackCreditParams{
+			TrackID:  trackID,
+			ArtistID: entry.ArtistID,
+			Role:     string(entry.Role),
+			Position: int64(entry.Position),
+		}); err != nil {
+			return fmt.Errorf("insert track_credit (%q, %q, %q): %w", trackID, entry.ArtistID, entry.Role, err)
+		}
 	}
 	return nil
 }

@@ -29,6 +29,7 @@ func TestIDGeneratorPrefixesAndMonotonicity(t *testing.T) {
 		{name: "song", prefix: database.PrefixSong, fn: gen.NewSongID},
 		{name: "track", prefix: database.PrefixTrack, fn: gen.NewTrackID},
 		{name: "media_file", prefix: database.PrefixMediaFile, fn: gen.NewMediaFileID},
+		{name: "artist", prefix: database.PrefixArtist, fn: gen.NewArtistID},
 	}
 
 	for _, tc := range cases {
@@ -523,5 +524,243 @@ func TestMetadataLayersMigrationUpgradeConstraintsAndCascade(t *testing.T) {
 		if count != 0 {
 			t.Errorf("%s count after parent delete = %d, want 0 (ON DELETE CASCADE)", table, count)
 		}
+	}
+}
+
+func TestArtistsCreditsMigrationUpgradeConstraintsAndCascade(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "cue.db")
+	backupDir := filepath.Join(tmpDir, "backups")
+	logger := slog.New(slog.DiscardHandler)
+
+	cueDB, err := database.OpenCue(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenCue() error: %v", err)
+	}
+	defer func() {
+		if closeErr := cueDB.Close(); closeErr != nil {
+			t.Errorf("cueDB.Close() error: %v", closeErr)
+		}
+	}()
+
+	// Step 1: Apply migrations #1, #2, and #3 only.
+	migFiles := []string{
+		"20261228143222_init.sql",
+		"20261228155217_core_schema.sql",
+		"20261228165819_metadata_layers.sql",
+	}
+	v3FS := fstest.MapFS{}
+	for _, name := range migFiles {
+		raw, err := os.ReadFile(filepath.Join("migrations", name))
+		if err != nil {
+			t.Fatalf("read migration %s: %v", name, err)
+		}
+		v3FS["migrations/"+name] = &fstest.MapFile{Data: raw}
+	}
+	if err := database.MigrateFS(ctx, cueDB.Write, dbPath, backupDir, v3FS, logger); err != nil {
+		t.Fatalf("MigrateFS(v1..v3) error: %v", err)
+	}
+
+	gen := database.NewIDGenerator()
+	albID, _ := gen.NewAlbumID()
+	varID, _ := gen.NewAlbumVariantID()
+	sngID, _ := gen.NewSongID()
+	trkID, _ := gen.NewTrackID()
+	now := database.NowTimestamp().String()
+
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO albums (id, title, created_at, updated_at) VALUES (?, 'Doolittle', ?, ?)`, albID, now, now,
+	); err != nil {
+		t.Fatalf("seed album: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO album_variants (id, album_id, title, created_at, updated_at) VALUES (?, ?, 'Doolittle', ?, ?)`, varID, albID, now, now,
+	); err != nil {
+		t.Fatalf("seed variant: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO songs (id, title, created_at, updated_at) VALUES (?, 'Debaser', ?, ?)`, sngID, now, now,
+	); err != nil {
+		t.Fatalf("seed song: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO tracks (id, album_variant_id, song_id, title, disc_number, track_number, duration_ms, created_at, updated_at)
+		 VALUES (?, ?, ?, 'Debaser', 1, 1, 172000, ?, ?)`, trkID, varID, sngID, now, now,
+	); err != nil {
+		t.Fatalf("seed track: %v", err)
+	}
+
+	// Step 2: Upgrade to migration #4 and verify VACUUM INTO backup.
+	if err := database.Migrate(ctx, cueDB.Write, dbPath, backupDir, logger); err != nil {
+		t.Fatalf("Migrate(upgrade #3 -> #4) error: %v", err)
+	}
+	backups := listBackupFiles(t, backupDir)
+	if len(backups) != 1 {
+		t.Fatalf("expected 1 VACUUM INTO backup on migration #3 -> #4 upgrade, got %d", len(backups))
+	}
+
+	// Step 3: Verify albums still has zero artist/credit columns.
+	colRows, err := cueDB.Read.QueryContext(ctx, `PRAGMA table_info(albums)`)
+	if err != nil {
+		t.Fatalf("PRAGMA table_info(albums): %v", err)
+	}
+	defer func() { _ = colRows.Close() }()
+	for colRows.Next() {
+		var cid int
+		var colName, colType string
+		var notNull, pk int
+		var dflt any
+		if err := colRows.Scan(&cid, &colName, &colType, &notNull, &dflt, &pk); err != nil {
+			t.Fatalf("scan table_info: %v", err)
+		}
+		lower := strings.ToLower(colName)
+		if strings.Contains(lower, "artist") || strings.Contains(lower, "credit") {
+			t.Errorf("albums table must not contain artist/credit column %q", colName)
+		}
+	}
+	if err := colRows.Err(); err != nil {
+		t.Fatalf("table_info rows err: %v", err)
+	}
+
+	// Step 4: Seed valid artists (including duplicate normalized_name), relation, and track_credit.
+	personID, _ := gen.NewArtistID()
+	groupID, _ := gen.NewArtistID()
+	dupNameID, _ := gen.NewArtistID()
+	badArtID, _ := gen.NewArtistID()
+
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO artists (id, name, normalized_name, sort_name, kind, created_at, updated_at)
+		 VALUES (?, 'Charles Thompson', 'charles thompson', 'Thompson, Charles', 'person', ?, ?)`,
+		personID, now, now,
+	); err != nil {
+		t.Fatalf("insert person artist: %v", err)
+	}
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO artists (id, name, normalized_name, sort_name, kind, created_at, updated_at)
+		 VALUES (?, 'Pixies', 'pixies', 'Pixies', 'group', ?, ?)`,
+		groupID, now, now,
+	); err != nil {
+		t.Fatalf("insert group artist: %v", err)
+	}
+	// Duplicate normalized_name is explicitly allowed for distinct artists sharing a name.
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO artists (id, name, normalized_name, sort_name, kind, created_at, updated_at)
+		 VALUES (?, 'Pixies', 'pixies', 'Pixies', 'unknown', ?, ?)`,
+		dupNameID, now, now,
+	); err != nil {
+		t.Fatalf("insert duplicate normalized_name artist: %v", err)
+	}
+
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO artist_relations (source_artist_id, target_artist_id, relation, created_at)
+		 VALUES (?, ?, 'member', ?)`,
+		personID, groupID, now,
+	); err != nil {
+		t.Fatalf("insert artist_relation: %v", err)
+	}
+
+	if _, err := cueDB.Write.ExecContext(ctx,
+		`INSERT INTO track_credits (track_id, artist_id, role, position)
+		 VALUES (?, ?, 'primary', 0)`,
+		trkID, groupID,
+	); err != nil {
+		t.Fatalf("insert track_credit: %v", err)
+	}
+
+	// Step 5: Verify STRICT and CHECK rejections.
+	rejectCases := []struct {
+		name  string
+		query string
+		args  []any
+	}{
+		{
+			name:  "artist wrong prefix",
+			query: `INSERT INTO artists (id, name, normalized_name, sort_name, kind, created_at, updated_at) VALUES (?, 'Bad', 'bad', 'Bad', 'unknown', ?, ?)`,
+			args:  []any{strings.Replace(badArtID, "art_", "alb_", 1), now, now},
+		},
+		{
+			name:  "artist wrong length",
+			query: `INSERT INTO artists (id, name, normalized_name, sort_name, kind, created_at, updated_at) VALUES ('art_short', 'Bad', 'bad', 'Bad', 'unknown', ?, ?)`,
+			args:  []any{now, now},
+		},
+		{
+			name:  "artist blank name",
+			query: `INSERT INTO artists (id, name, normalized_name, sort_name, kind, created_at, updated_at) VALUES (?, '   ', 'bad', 'Bad', 'unknown', ?, ?)`,
+			args:  []any{badArtID, now, now},
+		},
+		{
+			name:  "artist uppercase normalized_name",
+			query: `INSERT INTO artists (id, name, normalized_name, sort_name, kind, created_at, updated_at) VALUES (?, 'Bad', 'Bad', 'Bad', 'unknown', ?, ?)`,
+			args:  []any{badArtID, now, now},
+		},
+		{
+			name:  "artist invalid kind",
+			query: `INSERT INTO artists (id, name, normalized_name, sort_name, kind, created_at, updated_at) VALUES (?, 'Bad', 'bad', 'Bad', 'label', ?, ?)`,
+			args:  []any{badArtID, now, now},
+		},
+		{
+			name:  "artist_relations self link",
+			query: `INSERT INTO artist_relations (source_artist_id, target_artist_id, relation, created_at) VALUES (?, ?, 'member', ?)`,
+			args:  []any{personID, personID, now},
+		},
+		{
+			name:  "artist_relations invalid relation",
+			query: `INSERT INTO artist_relations (source_artist_id, target_artist_id, relation, created_at) VALUES (?, ?, 'bandmate', ?)`,
+			args:  []any{personID, groupID, now},
+		},
+		{
+			name:  "track_credits invalid role",
+			query: `INSERT INTO track_credits (track_id, artist_id, role, position) VALUES (?, ?, 'vocalist', 1)`,
+			args:  []any{trkID, personID},
+		},
+		{
+			name:  "track_credits negative position",
+			query: `INSERT INTO track_credits (track_id, artist_id, role, position) VALUES (?, ?, 'producer', -1)`,
+			args:  []any{trkID, personID},
+		},
+		{
+			name:  "track_credits STRICT position type",
+			query: `INSERT INTO track_credits (track_id, artist_id, role, position) VALUES (?, ?, 'producer', 'first')`,
+			args:  []any{trkID, personID},
+		},
+	}
+	for _, tc := range rejectCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := cueDB.Write.ExecContext(ctx, tc.query, tc.args...); err == nil {
+				t.Errorf("%s: expected constraint error, got nil", tc.name)
+			}
+		})
+	}
+
+	// Step 6: ON DELETE RESTRICT blocks deleting an artist referenced by track_credits.
+	if _, err := cueDB.Write.ExecContext(ctx, `DELETE FROM artists WHERE id = ?`, groupID); err == nil {
+		t.Fatal("expected ON DELETE RESTRICT error when deleting artist referenced by track_credits")
+	}
+
+	// Deleting track cascades to track_credits.
+	if _, err := cueDB.Write.ExecContext(ctx, `DELETE FROM tracks WHERE id = ?`, trkID); err != nil {
+		t.Fatalf("delete track: %v", err)
+	}
+	var creditCount int
+	if err := cueDB.Read.QueryRowContext(ctx, `SELECT COUNT(*) FROM track_credits`).Scan(&creditCount); err != nil {
+		t.Fatalf("count track_credits: %v", err)
+	}
+	if creditCount != 0 {
+		t.Errorf("track_credits count after track delete = %d, want 0", creditCount)
+	}
+
+	// Now deleting the artist succeeds and cascades to artist_relations.
+	if _, err := cueDB.Write.ExecContext(ctx, `DELETE FROM artists WHERE id = ?`, groupID); err != nil {
+		t.Fatalf("delete unreferenced artist: %v", err)
+	}
+	var relCount int
+	if err := cueDB.Read.QueryRowContext(ctx, `SELECT COUNT(*) FROM artist_relations`).Scan(&relCount); err != nil {
+		t.Fatalf("count artist_relations: %v", err)
+	}
+	if relCount != 0 {
+		t.Errorf("artist_relations count after artist delete = %d, want 0", relCount)
 	}
 }

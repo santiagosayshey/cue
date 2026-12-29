@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -32,6 +33,7 @@ type Deps struct {
 	DB          HealthChecker
 	Jobs        HealthChecker
 	Albums      AlbumStore
+	Artists     ArtistStore
 	Scans       ScanEnqueuer
 	Streamer    TrackStreamer
 	DocsEnabled bool
@@ -58,6 +60,23 @@ type ListAlbumsResponse struct {
 	}
 }
 
+// ListArtistsResponse is the JSON response for GET /api/cue/v1/artists.
+type ListArtistsResponse struct {
+	Body struct {
+		Items []ArtistItem `json:"items" doc:"Artists ordered by sort name, name, and ID."`
+	}
+}
+
+// GetArtistInput captures the path parameters for GET /api/cue/v1/artists/{id}.
+type GetArtistInput struct {
+	ID string `path:"id" doc:"Prefixed artist ULID (art_...)." example:"art_01J00000000000000000000000"`
+}
+
+// GetArtistResponse is the JSON response for GET /api/cue/v1/artists/{id}.
+type GetArtistResponse struct {
+	Body ArtistDetail
+}
+
 // Server wires chi and Huma for the native /api/cue OpenAPI 3.1 contract.
 type Server struct {
 	router   chi.Router
@@ -66,6 +85,7 @@ type Server struct {
 	db       HealthChecker
 	jobs     HealthChecker
 	albums   AlbumStore
+	artists  ArtistStore
 	scans    ScanEnqueuer
 	streamer TrackStreamer
 }
@@ -95,6 +115,7 @@ func New(deps Deps) *Server {
 		db:       deps.DB,
 		jobs:     deps.Jobs,
 		albums:   deps.Albums,
+		artists:  deps.Artists,
 		scans:    deps.Scans,
 		streamer: deps.Streamer,
 	}
@@ -127,9 +148,27 @@ func (s *Server) registerRoutes() {
 		Method:      http.MethodGet,
 		Path:        "/api/cue/v1/albums",
 		Summary:     "List albums",
-		Description: "Returns canonical albums and their ordered tracks.",
+		Description: "Returns canonical albums, derived primary and guest artists, and ordered tracks with credits.",
 		Tags:        []string{"library"},
 	}, s.handleListAlbums)
+
+	huma.Register(s.huma, huma.Operation{
+		OperationID: "list-artists",
+		Method:      http.MethodGet,
+		Path:        "/api/cue/v1/artists",
+		Summary:     "List artists",
+		Description: "Returns artists ordered by sort name, display name, and ID.",
+		Tags:        []string{"library"},
+	}, s.handleListArtists)
+
+	huma.Register(s.huma, huma.Operation{
+		OperationID: "get-artist",
+		Method:      http.MethodGet,
+		Path:        "/api/cue/v1/artists/{id}",
+		Summary:     "Get artist detail",
+		Description: "Returns artist metadata, graph relations, primary discography albums, and appears_on albums.",
+		Tags:        []string{"library"},
+	}, s.handleGetArtist)
 
 	s.registerStreamRoute()
 }
@@ -251,6 +290,45 @@ func (s *Server) handleListAlbums(ctx context.Context, _ *struct{}) (*ListAlbums
 	resp := &ListAlbumsResponse{}
 	resp.Body.Items = items
 	return resp, nil
+}
+
+func (s *Server) handleListArtists(ctx context.Context, _ *struct{}) (*ListArtistsResponse, error) {
+	if s.artists == nil {
+		return nil, huma.Error503ServiceUnavailable("artist store unavailable")
+	}
+
+	items, err := s.artists.ListArtists(ctx)
+	if err != nil {
+		s.logger.ErrorContext(ctx, "list artists failed", slog.String("error", err.Error()))
+		return nil, huma.Error500InternalServerError("failed to list artists")
+	}
+	if items == nil {
+		items = []ArtistItem{}
+	}
+
+	resp := &ListArtistsResponse{}
+	resp.Body.Items = items
+	return resp, nil
+}
+
+func (s *Server) handleGetArtist(ctx context.Context, input *GetArtistInput) (*GetArtistResponse, error) {
+	if s.artists == nil {
+		return nil, huma.Error503ServiceUnavailable("artist store unavailable")
+	}
+
+	detail, err := s.artists.GetArtist(ctx, input.ID)
+	if errors.Is(err, ErrArtistNotFound) {
+		return nil, huma.Error404NotFound("artist not found")
+	}
+	if err != nil {
+		s.logger.ErrorContext(ctx, "get artist failed",
+			slog.String("artist_id", input.ID),
+			slog.String("error", err.Error()),
+		)
+		return nil, huma.Error500InternalServerError("failed to load artist")
+	}
+
+	return &GetArtistResponse{Body: detail}, nil
 }
 
 func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {

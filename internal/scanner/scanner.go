@@ -17,6 +17,7 @@ import (
 	"sync"
 
 	"github.com/santiagosayshey/cue/internal/config"
+	"github.com/santiagosayshey/cue/internal/credits"
 	"github.com/santiagosayshey/cue/internal/metadata"
 )
 
@@ -40,6 +41,7 @@ type FileObservation struct {
 	DurationMs  int64
 	ReleaseYear int
 	Genres      []string
+	Credits     []credits.RawCredit
 	Format      string
 	BitRate     int64
 	SampleRate  int64
@@ -397,6 +399,7 @@ func NormalizeMetadata(libraryID string, relPath string, sizeBytes int64, mtimeN
 		DurationMs:  durationMs,
 		ReleaseYear: parseYearTag(meta.Tags, "DATE", "YEAR"),
 		Genres:      normalizeGenreTags(meta.Tags),
+		Credits:     credits.ParseFileTagCredits(meta.Tags),
 		Format:      strings.TrimSpace(meta.Format),
 		BitRate:     uintToInt64(meta.BitRate),
 		SampleRate:  uintToInt64(meta.SampleRate),

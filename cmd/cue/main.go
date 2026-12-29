@@ -178,6 +178,7 @@ func runServe(cmd serveCmd, logOut io.Writer) error {
 		DB:          database.NewHealthChecker(cueDB.Read),
 		Jobs:        queue,
 		Albums:      api.NewSQLAlbumStore(cueDB.Read),
+		Artists:     api.NewSQLArtistStore(cueDB.Read),
 		Scans:       queue,
 		Streamer:    audioStreamer,
 		DocsEnabled: cfg.Server.DocsEnabled(),
