@@ -11,7 +11,7 @@ import (
 	database "github.com/santiagosayshey/cue/internal/database"
 )
 
-const deleteAlbumVariantLayer = `-- name: DeleteAlbumVariantLayer :exec
+const deleteAlbumVariantLayer = `-- name: DeleteAlbumVariantLayer :execrows
 DELETE FROM album_variant_layers
 WHERE album_variant_id = ? AND source = ?
 `
@@ -21,9 +21,35 @@ type DeleteAlbumVariantLayerParams struct {
 	Source         string
 }
 
-func (q *Queries) DeleteAlbumVariantLayer(ctx context.Context, arg DeleteAlbumVariantLayerParams) error {
-	_, err := q.db.ExecContext(ctx, deleteAlbumVariantLayer, arg.AlbumVariantID, arg.Source)
-	return err
+func (q *Queries) DeleteAlbumVariantLayer(ctx context.Context, arg DeleteAlbumVariantLayerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteAlbumVariantLayer, arg.AlbumVariantID, arg.Source)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const getAlbumVariantLayer = `-- name: GetAlbumVariantLayer :one
+SELECT album_variant_id, source, payload, updated_at
+FROM album_variant_layers
+WHERE album_variant_id = ? AND source = ?
+`
+
+type GetAlbumVariantLayerParams struct {
+	AlbumVariantID string
+	Source         string
+}
+
+func (q *Queries) GetAlbumVariantLayer(ctx context.Context, arg GetAlbumVariantLayerParams) (AlbumVariantLayer, error) {
+	row := q.db.QueryRowContext(ctx, getAlbumVariantLayer, arg.AlbumVariantID, arg.Source)
+	var i AlbumVariantLayer
+	err := row.Scan(
+		&i.AlbumVariantID,
+		&i.Source,
+		&i.Payload,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const listAlbumVariantLayersByVariantID = `-- name: ListAlbumVariantLayersByVariantID :many

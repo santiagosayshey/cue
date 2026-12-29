@@ -5,8 +5,13 @@ ON CONFLICT(album_id, source) DO UPDATE SET
   payload = excluded.payload,
   updated_at = excluded.updated_at;
 
--- name: DeleteAlbumLayer :exec
+-- name: DeleteAlbumLayer :execrows
 DELETE FROM album_layers
+WHERE album_id = ? AND source = ?;
+
+-- name: GetAlbumLayer :one
+SELECT album_id, source, payload, updated_at
+FROM album_layers
 WHERE album_id = ? AND source = ?;
 
 -- name: ListAlbumLayersByAlbumID :many

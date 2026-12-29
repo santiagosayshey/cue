@@ -5,7 +5,7 @@ ON CONFLICT(song_id, source) DO UPDATE SET
   payload = excluded.payload,
   updated_at = excluded.updated_at;
 
--- name: DeleteSongLayer :exec
+-- name: DeleteSongLayer :execrows
 DELETE FROM song_layers
 WHERE song_id = ? AND source = ?;
 

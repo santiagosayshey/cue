@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -181,7 +182,7 @@ func createBackup(ctx context.Context, db *sql.DB, dbPath string, backupDir stri
 	return backupPath, nil
 }
 
-func applyMigration(ctx context.Context, db *sql.DB, m migrationFile) error {
+func applyMigration(ctx context.Context, db *sql.DB, m migrationFile) (retErr error) {
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return fmt.Errorf("acquire migration connection %q: %w", m.version, err)
@@ -194,7 +195,9 @@ func applyMigration(ctx context.Context, db *sql.DB, m migrationFile) error {
 			return fmt.Errorf("disable foreign_keys for migration %q: %w", m.version, err)
 		}
 		defer func() {
-			_, _ = conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`)
+			if _, restoreErr := conn.ExecContext(context.WithoutCancel(ctx), `PRAGMA foreign_keys = ON`); restoreErr != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("restore foreign_keys for migration %q: %w", m.version, restoreErr))
+			}
 		}()
 	}
 

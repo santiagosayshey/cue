@@ -11,7 +11,7 @@ import (
 	database "github.com/santiagosayshey/cue/internal/database"
 )
 
-const deleteSongLayer = `-- name: DeleteSongLayer :exec
+const deleteSongLayer = `-- name: DeleteSongLayer :execrows
 DELETE FROM song_layers
 WHERE song_id = ? AND source = ?
 `
@@ -21,9 +21,12 @@ type DeleteSongLayerParams struct {
 	Source string
 }
 
-func (q *Queries) DeleteSongLayer(ctx context.Context, arg DeleteSongLayerParams) error {
-	_, err := q.db.ExecContext(ctx, deleteSongLayer, arg.SongID, arg.Source)
-	return err
+func (q *Queries) DeleteSongLayer(ctx context.Context, arg DeleteSongLayerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteSongLayer, arg.SongID, arg.Source)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const listAllSongLayers = `-- name: ListAllSongLayers :many

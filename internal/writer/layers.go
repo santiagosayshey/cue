@@ -60,11 +60,15 @@ func (w *Writer) DeleteAlbumLayer(ctx context.Context, albumID string, source st
 		if err != nil {
 			return fmt.Errorf("load album %q: %w", albumID, err)
 		}
-		if err := q.DeleteAlbumLayer(txCtx, sqlcgen.DeleteAlbumLayerParams{
+		rowsAffected, err := q.DeleteAlbumLayer(txCtx, sqlcgen.DeleteAlbumLayerParams{
 			AlbumID: albumID,
 			Source:  source,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("delete album layer (%q, %q): %w", albumID, source, err)
+		}
+		if rowsAffected == 0 {
+			return nil
 		}
 		return w.rematerializeAlbum(txCtx, q, albumID, existing.Title, now)
 	})
@@ -114,11 +118,15 @@ func (w *Writer) DeleteAlbumVariantLayer(ctx context.Context, variantID string, 
 		if err != nil {
 			return fmt.Errorf("load album_variant %q: %w", variantID, err)
 		}
-		if err := q.DeleteAlbumVariantLayer(txCtx, sqlcgen.DeleteAlbumVariantLayerParams{
+		rowsAffected, err := q.DeleteAlbumVariantLayer(txCtx, sqlcgen.DeleteAlbumVariantLayerParams{
 			AlbumVariantID: variantID,
 			Source:         source,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("delete album_variant layer (%q, %q): %w", variantID, source, err)
+		}
+		if rowsAffected == 0 {
+			return nil
 		}
 		return w.rematerializeAlbumVariant(txCtx, q, variantID, existing.Title, now)
 	})
@@ -168,11 +176,15 @@ func (w *Writer) DeleteSongLayer(ctx context.Context, songID string, source stri
 		if err != nil {
 			return fmt.Errorf("load song %q: %w", songID, err)
 		}
-		if err := q.DeleteSongLayer(txCtx, sqlcgen.DeleteSongLayerParams{
+		rowsAffected, err := q.DeleteSongLayer(txCtx, sqlcgen.DeleteSongLayerParams{
 			SongID: songID,
 			Source: source,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("delete song layer (%q, %q): %w", songID, source, err)
+		}
+		if rowsAffected == 0 {
+			return nil
 		}
 		return w.rematerializeSong(txCtx, q, songID, existing.Title, now)
 	})
@@ -222,11 +234,15 @@ func (w *Writer) DeleteTrackLayer(ctx context.Context, trackID string, source st
 		if err != nil {
 			return fmt.Errorf("load track %q: %w", trackID, err)
 		}
-		if err := q.DeleteTrackLayer(txCtx, sqlcgen.DeleteTrackLayerParams{
+		rowsAffected, err := q.DeleteTrackLayer(txCtx, sqlcgen.DeleteTrackLayerParams{
 			TrackID: trackID,
 			Source:  source,
-		}); err != nil {
+		})
+		if err != nil {
 			return fmt.Errorf("delete track layer (%q, %q): %w", trackID, source, err)
+		}
+		if rowsAffected == 0 {
+			return nil
 		}
 		return w.rematerializeTrack(txCtx, q, trackID, existing.Title, existing.DiscNumber, existing.TrackNumber, now)
 	})
@@ -297,63 +313,60 @@ func SyncLayerPriority(ctx context.Context, readDB *sql.DB, w *Writer, priority 
 	return true, nil
 }
 
-func (w *Writer) applyFileLayers(
+type touchedEntity struct {
+	title         string
+	releaseYear   int
+	touchedTracks map[string]struct{}
+}
+
+type fileLayerBatch struct {
+	albums       map[string]*touchedEntity
+	albumOrder   []string
+	variants     map[string]*touchedEntity
+	variantOrder []string
+}
+
+func newFileLayerBatch() *fileLayerBatch {
+	return &fileLayerBatch{
+		albums:   make(map[string]*touchedEntity),
+		variants: make(map[string]*touchedEntity),
+	}
+}
+
+func (b *fileLayerBatch) record(albumID string, variantID string, trackID string, obs scanner.FileObservation) {
+	alb, ok := b.albums[albumID]
+	if !ok {
+		alb = &touchedEntity{touchedTracks: make(map[string]struct{})}
+		b.albums[albumID] = alb
+		b.albumOrder = append(b.albumOrder, albumID)
+	}
+	alb.title = obs.AlbumTitle
+	if alb.releaseYear == 0 && obs.ReleaseYear > 0 {
+		alb.releaseYear = obs.ReleaseYear
+	}
+	alb.touchedTracks[trackID] = struct{}{}
+
+	variant, ok := b.variants[variantID]
+	if !ok {
+		variant = &touchedEntity{touchedTracks: make(map[string]struct{})}
+		b.variants[variantID] = variant
+		b.variantOrder = append(b.variantOrder, variantID)
+	}
+	variant.title = obs.AlbumTitle
+	if variant.releaseYear == 0 && obs.ReleaseYear > 0 {
+		variant.releaseYear = obs.ReleaseYear
+	}
+	variant.touchedTracks[trackID] = struct{}{}
+}
+
+func (w *Writer) applyTrackAndSongFileLayers(
 	ctx context.Context,
 	q *sqlcgen.Queries,
-	albumID string,
-	variantID string,
 	songID string,
 	trackID string,
 	obs scanner.FileObservation,
 	now database.Timestamp,
 ) error {
-	albLayer := metadata.AlbumLayer{
-		Title: metadata.Set(obs.AlbumTitle),
-	}
-	if obs.ReleaseYear > 0 {
-		albLayer.ReleaseYear = metadata.Set(obs.ReleaseYear)
-	}
-	if len(obs.Genres) > 0 {
-		albLayer.Genres = metadata.Set(obs.Genres)
-	}
-	albPayload, err := marshalLayer(albLayer.Normalize())
-	if err != nil {
-		return fmt.Errorf("marshal album file layer: %w", err)
-	}
-	if err := q.UpsertAlbumLayer(ctx, sqlcgen.UpsertAlbumLayerParams{
-		AlbumID:   albumID,
-		Source:    metadata.SourceFile,
-		Payload:   albPayload,
-		UpdatedAt: now,
-	}); err != nil {
-		return fmt.Errorf("upsert album file layer: %w", err)
-	}
-	if err := w.rematerializeAlbum(ctx, q, albumID, obs.AlbumTitle, now); err != nil {
-		return err
-	}
-
-	varLayer := metadata.AlbumVariantLayer{
-		Title: metadata.Set(obs.AlbumTitle),
-	}
-	if obs.ReleaseYear > 0 {
-		varLayer.ReleaseYear = metadata.Set(obs.ReleaseYear)
-	}
-	varPayload, err := marshalLayer(varLayer.Normalize())
-	if err != nil {
-		return fmt.Errorf("marshal album_variant file layer: %w", err)
-	}
-	if err := q.UpsertAlbumVariantLayer(ctx, sqlcgen.UpsertAlbumVariantLayerParams{
-		AlbumVariantID: variantID,
-		Source:         metadata.SourceFile,
-		Payload:        varPayload,
-		UpdatedAt:      now,
-	}); err != nil {
-		return fmt.Errorf("upsert album_variant file layer: %w", err)
-	}
-	if err := w.rematerializeAlbumVariant(ctx, q, variantID, obs.AlbumTitle, now); err != nil {
-		return err
-	}
-
 	songLayer := metadata.SongLayer{
 		Title: metadata.Set(obs.Title),
 	}
@@ -394,6 +407,195 @@ func (w *Writer) applyFileLayers(
 		return fmt.Errorf("upsert track file layer: %w", err)
 	}
 	return w.rematerializeTrack(ctx, q, trackID, obs.Title, obs.DiscNumber, obs.TrackNumber, now)
+}
+
+func (w *Writer) flushBatchAlbumLayers(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	batch *fileLayerBatch,
+	now database.Timestamp,
+) error {
+	for _, albumID := range batch.albumOrder {
+		if err := w.flushAlbumFileLayer(ctx, q, albumID, batch.albums[albumID], now); err != nil {
+			return err
+		}
+	}
+	for _, variantID := range batch.variantOrder {
+		if err := w.flushAlbumVariantFileLayer(ctx, q, variantID, batch.variants[variantID], now); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *Writer) flushAlbumFileLayer(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	albumID string,
+	touched *touchedEntity,
+	now database.Timestamp,
+) error {
+	totalTracks, err := q.CountTracksByAlbumID(ctx, albumID)
+	if err != nil {
+		return fmt.Errorf("count tracks for album %q: %w", albumID, err)
+	}
+
+	releaseYear, err := resolveAlbumFileYear(ctx, q, albumID, touched, totalTracks)
+	if err != nil {
+		return err
+	}
+
+	genres, err := aggregateAlbumFileGenres(ctx, q, albumID)
+	if err != nil {
+		return err
+	}
+
+	albLayer := metadata.AlbumLayer{
+		Title: metadata.Set(touched.title),
+	}
+	if releaseYear > 0 {
+		albLayer.ReleaseYear = metadata.Set(releaseYear)
+	}
+	if len(genres) > 0 {
+		albLayer.Genres = metadata.Set(genres)
+	}
+
+	payload, err := marshalLayer(albLayer.Normalize())
+	if err != nil {
+		return fmt.Errorf("marshal album file layer: %w", err)
+	}
+	if err := q.UpsertAlbumLayer(ctx, sqlcgen.UpsertAlbumLayerParams{
+		AlbumID:   albumID,
+		Source:    metadata.SourceFile,
+		Payload:   payload,
+		UpdatedAt: now,
+	}); err != nil {
+		return fmt.Errorf("upsert album file layer: %w", err)
+	}
+	return w.rematerializeAlbum(ctx, q, albumID, touched.title, now)
+}
+
+func (w *Writer) flushAlbumVariantFileLayer(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	variantID string,
+	touched *touchedEntity,
+	now database.Timestamp,
+) error {
+	totalTracks, err := q.CountTracksByVariantID(ctx, variantID)
+	if err != nil {
+		return fmt.Errorf("count tracks for album_variant %q: %w", variantID, err)
+	}
+
+	releaseYear, err := resolveVariantFileYear(ctx, q, variantID, touched, totalTracks)
+	if err != nil {
+		return err
+	}
+
+	varLayer := metadata.AlbumVariantLayer{
+		Title: metadata.Set(touched.title),
+	}
+	if releaseYear > 0 {
+		varLayer.ReleaseYear = metadata.Set(releaseYear)
+	}
+
+	payload, err := marshalLayer(varLayer.Normalize())
+	if err != nil {
+		return fmt.Errorf("marshal album_variant file layer: %w", err)
+	}
+	if err := q.UpsertAlbumVariantLayer(ctx, sqlcgen.UpsertAlbumVariantLayerParams{
+		AlbumVariantID: variantID,
+		Source:         metadata.SourceFile,
+		Payload:        payload,
+		UpdatedAt:      now,
+	}); err != nil {
+		return fmt.Errorf("upsert album_variant file layer: %w", err)
+	}
+	return w.rematerializeAlbumVariant(ctx, q, variantID, touched.title, now)
+}
+
+func resolveAlbumFileYear(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	albumID string,
+	touched *touchedEntity,
+	totalTracks int64,
+) (int, error) {
+	if touched.releaseYear > 0 {
+		return touched.releaseYear, nil
+	}
+	if int64(len(touched.touchedTracks)) >= totalTracks {
+		return 0, nil
+	}
+	existing, err := q.GetAlbumLayer(ctx, sqlcgen.GetAlbumLayerParams{
+		AlbumID: albumID,
+		Source:  metadata.SourceFile,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("load album file layer %q: %w", albumID, err)
+	}
+	var layer metadata.AlbumLayer
+	if err := json.Unmarshal([]byte(existing.Payload), &layer); err != nil {
+		return 0, fmt.Errorf("decode album file layer %q: %w", albumID, err)
+	}
+	if layer.ReleaseYear.State == metadata.FieldSet && layer.ReleaseYear.Value > 0 {
+		return layer.ReleaseYear.Value, nil
+	}
+	return 0, nil
+}
+
+func resolveVariantFileYear(
+	ctx context.Context,
+	q *sqlcgen.Queries,
+	variantID string,
+	touched *touchedEntity,
+	totalTracks int64,
+) (int, error) {
+	if touched.releaseYear > 0 {
+		return touched.releaseYear, nil
+	}
+	if int64(len(touched.touchedTracks)) >= totalTracks {
+		return 0, nil
+	}
+	existing, err := q.GetAlbumVariantLayer(ctx, sqlcgen.GetAlbumVariantLayerParams{
+		AlbumVariantID: variantID,
+		Source:         metadata.SourceFile,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("load album_variant file layer %q: %w", variantID, err)
+	}
+	var layer metadata.AlbumVariantLayer
+	if err := json.Unmarshal([]byte(existing.Payload), &layer); err != nil {
+		return 0, fmt.Errorf("decode album_variant file layer %q: %w", variantID, err)
+	}
+	if layer.ReleaseYear.State == metadata.FieldSet && layer.ReleaseYear.Value > 0 {
+		return layer.ReleaseYear.Value, nil
+	}
+	return 0, nil
+}
+
+func aggregateAlbumFileGenres(ctx context.Context, q *sqlcgen.Queries, albumID string) ([]string, error) {
+	rows, err := q.ListTrackFileLayersByAlbumID(ctx, albumID)
+	if err != nil {
+		return nil, fmt.Errorf("list track file layers for album %q: %w", albumID, err)
+	}
+	var combined []string
+	for _, row := range rows {
+		var layer metadata.TrackLayer
+		if err := json.Unmarshal([]byte(row.Payload), &layer); err != nil {
+			return nil, fmt.Errorf("decode track file layer %q: %w", row.TrackID, err)
+		}
+		if layer.Genres.State == metadata.FieldSet {
+			combined = append(combined, layer.Genres.Value...)
+		}
+	}
+	return metadata.NormalizeGenres(combined), nil
 }
 
 func (w *Writer) rematerializeAlbum(

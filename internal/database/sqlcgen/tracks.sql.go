@@ -11,6 +11,33 @@ import (
 	database "github.com/santiagosayshey/cue/internal/database"
 )
 
+const countTracksByAlbumID = `-- name: CountTracksByAlbumID :one
+SELECT COUNT(*)
+FROM tracks t
+JOIN album_variants av ON av.id = t.album_variant_id
+WHERE av.album_id = ?
+`
+
+func (q *Queries) CountTracksByAlbumID(ctx context.Context, albumID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countTracksByAlbumID, albumID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countTracksByVariantID = `-- name: CountTracksByVariantID :one
+SELECT COUNT(*)
+FROM tracks
+WHERE album_variant_id = ?
+`
+
+func (q *Queries) CountTracksByVariantID(ctx context.Context, albumVariantID string) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countTracksByVariantID, albumVariantID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const getSongByID = `-- name: GetSongByID :one
 SELECT id, title, created_at, updated_at
 FROM songs

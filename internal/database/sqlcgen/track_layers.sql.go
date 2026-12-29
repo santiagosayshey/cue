@@ -11,7 +11,7 @@ import (
 	database "github.com/santiagosayshey/cue/internal/database"
 )
 
-const deleteTrackLayer = `-- name: DeleteTrackLayer :exec
+const deleteTrackLayer = `-- name: DeleteTrackLayer :execrows
 DELETE FROM track_layers
 WHERE track_id = ? AND source = ?
 `
@@ -21,9 +21,12 @@ type DeleteTrackLayerParams struct {
 	Source  string
 }
 
-func (q *Queries) DeleteTrackLayer(ctx context.Context, arg DeleteTrackLayerParams) error {
-	_, err := q.db.ExecContext(ctx, deleteTrackLayer, arg.TrackID, arg.Source)
-	return err
+func (q *Queries) DeleteTrackLayer(ctx context.Context, arg DeleteTrackLayerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteTrackLayer, arg.TrackID, arg.Source)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const listAllTrackLayers = `-- name: ListAllTrackLayers :many
@@ -47,6 +50,43 @@ func (q *Queries) ListAllTrackLayers(ctx context.Context) ([]TrackLayer, error) 
 			&i.Payload,
 			&i.UpdatedAt,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTrackFileLayersByAlbumID = `-- name: ListTrackFileLayersByAlbumID :many
+SELECT tl.track_id, tl.payload
+FROM track_layers tl
+JOIN tracks t ON t.id = tl.track_id
+JOIN album_variants av ON av.id = t.album_variant_id
+WHERE av.album_id = ? AND tl.source = 'file'
+ORDER BY t.disc_number ASC, t.track_number ASC, t.id ASC
+`
+
+type ListTrackFileLayersByAlbumIDRow struct {
+	TrackID string
+	Payload string
+}
+
+func (q *Queries) ListTrackFileLayersByAlbumID(ctx context.Context, albumID string) ([]ListTrackFileLayersByAlbumIDRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTrackFileLayersByAlbumID, albumID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListTrackFileLayersByAlbumIDRow{}
+	for rows.Next() {
+		var i ListTrackFileLayersByAlbumIDRow
+		if err := rows.Scan(&i.TrackID, &i.Payload); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

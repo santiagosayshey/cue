@@ -5,8 +5,13 @@ ON CONFLICT(album_variant_id, source) DO UPDATE SET
   payload = excluded.payload,
   updated_at = excluded.updated_at;
 
--- name: DeleteAlbumVariantLayer :exec
+-- name: DeleteAlbumVariantLayer :execrows
 DELETE FROM album_variant_layers
+WHERE album_variant_id = ? AND source = ?;
+
+-- name: GetAlbumVariantLayer :one
+SELECT album_variant_id, source, payload, updated_at
+FROM album_variant_layers
 WHERE album_variant_id = ? AND source = ?;
 
 -- name: ListAlbumVariantLayersByVariantID :many

@@ -42,3 +42,14 @@ WHERE id = ?;
 SELECT id, album_variant_id, song_id, title, disc_number, track_number, duration_ms, genres_json, created_at, updated_at
 FROM tracks
 ORDER BY id ASC;
+
+-- name: CountTracksByAlbumID :one
+SELECT COUNT(*)
+FROM tracks t
+JOIN album_variants av ON av.id = t.album_variant_id
+WHERE av.album_id = ?;
+
+-- name: CountTracksByVariantID :one
+SELECT COUNT(*)
+FROM tracks
+WHERE album_variant_id = ?;

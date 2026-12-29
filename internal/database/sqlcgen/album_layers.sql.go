@@ -11,7 +11,7 @@ import (
 	database "github.com/santiagosayshey/cue/internal/database"
 )
 
-const deleteAlbumLayer = `-- name: DeleteAlbumLayer :exec
+const deleteAlbumLayer = `-- name: DeleteAlbumLayer :execrows
 DELETE FROM album_layers
 WHERE album_id = ? AND source = ?
 `
@@ -21,9 +21,35 @@ type DeleteAlbumLayerParams struct {
 	Source  string
 }
 
-func (q *Queries) DeleteAlbumLayer(ctx context.Context, arg DeleteAlbumLayerParams) error {
-	_, err := q.db.ExecContext(ctx, deleteAlbumLayer, arg.AlbumID, arg.Source)
-	return err
+func (q *Queries) DeleteAlbumLayer(ctx context.Context, arg DeleteAlbumLayerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteAlbumLayer, arg.AlbumID, arg.Source)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const getAlbumLayer = `-- name: GetAlbumLayer :one
+SELECT album_id, source, payload, updated_at
+FROM album_layers
+WHERE album_id = ? AND source = ?
+`
+
+type GetAlbumLayerParams struct {
+	AlbumID string
+	Source  string
+}
+
+func (q *Queries) GetAlbumLayer(ctx context.Context, arg GetAlbumLayerParams) (AlbumLayer, error) {
+	row := q.db.QueryRowContext(ctx, getAlbumLayer, arg.AlbumID, arg.Source)
+	var i AlbumLayer
+	err := row.Scan(
+		&i.AlbumID,
+		&i.Source,
+		&i.Payload,
+		&i.UpdatedAt,
+	)
+	return i, err
 }
 
 const listAlbumLayersByAlbumID = `-- name: ListAlbumLayersByAlbumID :many

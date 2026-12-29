@@ -206,19 +206,21 @@ func (w *Writer) IngestFiles(ctx context.Context, observations []scanner.FileObs
 
 	return w.submit(ctx, func(txCtx context.Context, q *sqlcgen.Queries) error {
 		now := database.NowTimestamp()
+		batch := newFileLayerBatch()
 		for _, rawObs := range observations {
 			obs := sanitizeObservation(rawObs)
-			if err := w.ingestOne(txCtx, q, obs, now); err != nil {
+			if err := w.ingestOne(txCtx, q, batch, obs, now); err != nil {
 				return fmt.Errorf("ingest %q/%q: %w", obs.LibraryID, obs.RelPath, err)
 			}
 		}
-		return nil
+		return w.flushBatchAlbumLayers(txCtx, q, batch, now)
 	})
 }
 
 func (w *Writer) ingestOne(
 	ctx context.Context,
 	q *sqlcgen.Queries,
+	batch *fileLayerBatch,
 	obs scanner.FileObservation,
 	now database.Timestamp,
 ) error {
@@ -227,7 +229,7 @@ func (w *Writer) ingestOne(
 		RelPath:   obs.RelPath,
 	})
 	if err == nil {
-		return w.updateExistingFile(ctx, q, existing, obs, now)
+		return w.updateExistingFile(ctx, q, batch, existing, obs, now)
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("lookup media_file: %w", err)
@@ -243,9 +245,10 @@ func (w *Writer) ingestOne(
 		return err
 	}
 
-	if err := w.applyFileLayers(ctx, q, albumID, variantID, songID, trackID, obs, now); err != nil {
+	if err := w.applyTrackAndSongFileLayers(ctx, q, songID, trackID, obs, now); err != nil {
 		return err
 	}
+	batch.record(albumID, variantID, trackID, obs)
 
 	fileID, err := w.ids.NewMediaFileID()
 	if err != nil {
@@ -275,17 +278,18 @@ func (w *Writer) ingestOne(
 func (w *Writer) updateExistingFile(
 	ctx context.Context,
 	q *sqlcgen.Queries,
+	batch *fileLayerBatch,
 	existing sqlcgen.MediaFile,
 	obs scanner.FileObservation,
 	now database.Timestamp,
 ) error {
 	trackID := existing.TrackID
 	if trackID.Valid {
-		if err := w.refreshLinkedTrack(ctx, q, trackID.String, obs, now); err != nil {
+		if err := w.refreshLinkedTrack(ctx, q, batch, trackID.String, obs, now); err != nil {
 			return err
 		}
 	} else {
-		newTrackID, err := w.createLinkedTrack(ctx, q, obs, now)
+		newTrackID, err := w.createLinkedTrack(ctx, q, batch, obs, now)
 		if err != nil {
 			return err
 		}
@@ -312,6 +316,7 @@ func (w *Writer) updateExistingFile(
 func (w *Writer) refreshLinkedTrack(
 	ctx context.Context,
 	q *sqlcgen.Queries,
+	batch *fileLayerBatch,
 	trackID string,
 	obs scanner.FileObservation,
 	now database.Timestamp,
@@ -331,12 +336,17 @@ func (w *Writer) refreshLinkedTrack(
 	}); err != nil {
 		return fmt.Errorf("update track duration %q: %w", track.ID, err)
 	}
-	return w.applyFileLayers(ctx, q, variant.AlbumID, variant.ID, track.SongID, track.ID, obs, now)
+	if err := w.applyTrackAndSongFileLayers(ctx, q, track.SongID, track.ID, obs, now); err != nil {
+		return err
+	}
+	batch.record(variant.AlbumID, variant.ID, track.ID, obs)
+	return nil
 }
 
 func (w *Writer) createLinkedTrack(
 	ctx context.Context,
 	q *sqlcgen.Queries,
+	batch *fileLayerBatch,
 	obs scanner.FileObservation,
 	now database.Timestamp,
 ) (string, error) {
@@ -348,9 +358,10 @@ func (w *Writer) createLinkedTrack(
 	if err != nil {
 		return "", err
 	}
-	if err := w.applyFileLayers(ctx, q, albumID, variantID, songID, newTrackID, obs, now); err != nil {
+	if err := w.applyTrackAndSongFileLayers(ctx, q, songID, newTrackID, obs, now); err != nil {
 		return "", err
 	}
+	batch.record(albumID, variantID, newTrackID, obs)
 	return newTrackID, nil
 }
 
