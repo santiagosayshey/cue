@@ -6,8 +6,10 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"reflect"
 	"testing"
 
+	"github.com/santiagosayshey/cue/internal/credits"
 	"github.com/santiagosayshey/cue/internal/database"
 	"github.com/santiagosayshey/cue/internal/metadata"
 	"github.com/santiagosayshey/cue/internal/scanner"
@@ -798,5 +800,314 @@ func TestWriterDeleteNonExistentLayerIsNoOp(t *testing.T) {
 	}
 	if trkGenres != `["Punk"]` {
 		t.Errorf("track mutated by no-op delete: %q", trkGenres)
+	}
+}
+
+func TestWriterCreditsMaterializationOverridesClearsAndRecompute(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "cue.db")
+	logger := slog.New(slog.DiscardHandler)
+
+	cueDB, err := database.OpenCue(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenCue() error: %v", err)
+	}
+	defer func() { _ = cueDB.Close() }()
+
+	if err := database.Migrate(ctx, cueDB.Write, dbPath, filepath.Join(tmpDir, "backups"), logger); err != nil {
+		t.Fatalf("Migrate() error: %v", err)
+	}
+
+	w := writer.New(cueDB.Write, database.NewIDGenerator(), []string{"user", "file"}, 32)
+	w.Start()
+	defer func() { _ = w.Close() }()
+
+	if err := w.SyncLibrary(ctx, "main", "/media/music"); err != nil {
+		t.Fatalf("SyncLibrary() error: %v", err)
+	}
+
+	batch := []scanner.FileObservation{
+		{
+			LibraryID:   "main",
+			RelPath:     "frank/blonde/01_nikes.flac",
+			SizeBytes:   1000,
+			MtimeNs:     100,
+			Title:       "Nikes",
+			AlbumTitle:  "Blonde",
+			DiscNumber:  1,
+			TrackNumber: 1,
+			DurationMs:  314000,
+			Format:      "FLAC",
+			Credits: []credits.RawCredit{
+				{ArtistName: "Frank Ocean", Role: credits.RolePrimary, Position: 0},
+				{ArtistName: "Malay", Role: credits.RoleProducer, Position: 1},
+			},
+		},
+		{
+			LibraryID:   "main",
+			RelPath:     "frank/blonde/09_solo_reprise.flac",
+			SizeBytes:   900,
+			MtimeNs:     100,
+			Title:       "Solo (Reprise)",
+			AlbumTitle:  "Blonde",
+			DiscNumber:  1,
+			TrackNumber: 9,
+			DurationMs:  78000,
+			Format:      "FLAC",
+			Credits: []credits.RawCredit{
+				{ArtistName: "André 3000", Role: credits.RoleGuest, Position: 0},
+			},
+		},
+		{
+			LibraryID:   "main",
+			RelPath:     "frank/blonde/10_nights.flac",
+			SizeBytes:   1100,
+			MtimeNs:     100,
+			Title:       "Nights",
+			AlbumTitle:  "Blonde",
+			DiscNumber:  1,
+			TrackNumber: 10,
+			DurationMs:  307000,
+			Format:      "FLAC",
+			Credits: []credits.RawCredit{
+				{ArtistName: "frank ocean", Role: credits.RolePrimary, Position: 0},
+			},
+		},
+	}
+	if err := w.IngestFiles(ctx, batch); err != nil {
+		t.Fatalf("IngestFiles() error: %v", err)
+	}
+
+	// Only 3 distinct artists should exist ("Frank Ocean" deduped case-insensitively, "Malay", "André 3000").
+	var artistCount int
+	if err := cueDB.Read.QueryRowContext(ctx, `SELECT COUNT(*) FROM artists`).Scan(&artistCount); err != nil {
+		t.Fatalf("count artists: %v", err)
+	}
+	if artistCount != 3 {
+		t.Fatalf("COUNT(artists) = %d, want 3", artistCount)
+	}
+
+	type creditRow struct {
+		artistName string
+		role       string
+		position   int
+	}
+	loadTrackCredits := func(trackID string) []creditRow {
+		t.Helper()
+		rows, err := cueDB.Read.QueryContext(ctx, `
+			SELECT a.name, tc.role, tc.position
+			FROM track_credits tc
+			JOIN artists a ON a.id = tc.artist_id
+			WHERE tc.track_id = ?
+			ORDER BY tc.position ASC, tc.artist_id ASC
+		`, trackID)
+		if err != nil {
+			t.Fatalf("query track_credits(%s): %v", trackID, err)
+		}
+		defer func() { _ = rows.Close() }()
+		var out []creditRow
+		for rows.Next() {
+			var r creditRow
+			if err := rows.Scan(&r.artistName, &r.role, &r.position); err != nil {
+				t.Fatalf("scan creditRow: %v", err)
+			}
+			out = append(out, r)
+		}
+		return out
+	}
+
+	var nikesID, soloID, frankID, andreID string
+	if err := cueDB.Read.QueryRowContext(ctx, `SELECT id FROM tracks WHERE title = 'Nikes'`).Scan(&nikesID); err != nil {
+		t.Fatalf("lookup Nikes track: %v", err)
+	}
+	if err := cueDB.Read.QueryRowContext(ctx, `SELECT id FROM tracks WHERE title = 'Solo (Reprise)'`).Scan(&soloID); err != nil {
+		t.Fatalf("lookup Solo (Reprise) track: %v", err)
+	}
+	if err := cueDB.Read.QueryRowContext(ctx, `SELECT id FROM artists WHERE normalized_name = 'frank ocean'`).Scan(&frankID); err != nil {
+		t.Fatalf("lookup Frank Ocean: %v", err)
+	}
+	if err := cueDB.Read.QueryRowContext(ctx, `SELECT id FROM artists WHERE normalized_name = 'andré 3000'`).Scan(&andreID); err != nil {
+		t.Fatalf("lookup André 3000: %v", err)
+	}
+
+	wantNikes := []creditRow{
+		{artistName: "Frank Ocean", role: "primary", position: 0},
+		{artistName: "Malay", role: "producer", position: 1},
+	}
+	if got := loadTrackCredits(nikesID); !reflect.DeepEqual(got, wantNikes) {
+		t.Errorf("initial Nikes credits = %+v, want %+v", got, wantNikes)
+	}
+	wantSolo := []creditRow{
+		{artistName: "André 3000", role: "guest", position: 0},
+	}
+	if got := loadTrackCredits(soloID); !reflect.DeepEqual(got, wantSolo) {
+		t.Errorf("initial Solo credits = %+v, want %+v", got, wantSolo)
+	}
+
+	// 1. User layer overrides Nikes credits; re-scan with different file tags preserves user override.
+	if err := w.SetTrackLayer(ctx, nikesID, "user", metadata.TrackLayer{
+		Credits: metadata.Set([]credits.Entry{
+			{ArtistID: frankID, Role: credits.RolePrimary, Position: 0},
+			{ArtistID: andreID, Role: credits.RoleFeatured, Position: 1},
+		}),
+	}); err != nil {
+		t.Fatalf("SetTrackLayer(user override) error: %v", err)
+	}
+
+	wantOverride := []creditRow{
+		{artistName: "Frank Ocean", role: "primary", position: 0},
+		{artistName: "André 3000", role: "featured", position: 1},
+	}
+	if got := loadTrackCredits(nikesID); !reflect.DeepEqual(got, wantOverride) {
+		t.Errorf("overridden Nikes credits = %+v, want %+v", got, wantOverride)
+	}
+
+	rescan := batch[0]
+	rescan.MtimeNs = 200
+	rescan.Credits = []credits.RawCredit{
+		{ArtistName: "Frank Ocean", Role: credits.RolePrimary, Position: 0},
+	}
+	if err := w.IngestFile(ctx, rescan); err != nil {
+		t.Fatalf("rescan Nikes error: %v", err)
+	}
+	if got := loadTrackCredits(nikesID); !reflect.DeepEqual(got, wantOverride) {
+		t.Errorf("Nikes credits after rescan = %+v, want user override preserved %+v", got, wantOverride)
+	}
+
+	// 2. Explicit clear in user layer wipes track_credits while file layer stays intact underneath.
+	if err := w.SetTrackLayer(ctx, nikesID, "user", metadata.TrackLayer{
+		Credits: metadata.Clear[[]credits.Entry](),
+	}); err != nil {
+		t.Fatalf("SetTrackLayer(user clear) error: %v", err)
+	}
+	if got := loadTrackCredits(nikesID); len(got) != 0 {
+		t.Errorf("Nikes credits after explicit clear = %+v, want empty", got)
+	}
+
+	// 3. RecomputeAll with file > user re-materializes track_credits from file layer.
+	if err := w.RecomputeAll(ctx, []string{"file", "user"}); err != nil {
+		t.Fatalf("RecomputeAll(file > user) error: %v", err)
+	}
+	wantFileAfterRescan := []creditRow{
+		{artistName: "Frank Ocean", role: "primary", position: 0},
+	}
+	if got := loadTrackCredits(nikesID); !reflect.DeepEqual(got, wantFileAfterRescan) {
+		t.Errorf("Nikes credits after RecomputeAll(file > user) = %+v, want %+v", got, wantFileAfterRescan)
+	}
+
+	// 4. Switch back to user > file (cleared again), then delete user layer -> restores file credits.
+	if err := w.RecomputeAll(ctx, []string{"user", "file"}); err != nil {
+		t.Fatalf("RecomputeAll(user > file) error: %v", err)
+	}
+	if got := loadTrackCredits(nikesID); len(got) != 0 {
+		t.Errorf("Nikes credits after RecomputeAll(user > file) = %+v, want empty", got)
+	}
+	if err := w.DeleteTrackLayer(ctx, nikesID, "user"); err != nil {
+		t.Fatalf("DeleteTrackLayer(user) error: %v", err)
+	}
+	if got := loadTrackCredits(nikesID); !reflect.DeepEqual(got, wantFileAfterRescan) {
+		t.Errorf("Nikes credits after DeleteTrackLayer = %+v, want %+v", got, wantFileAfterRescan)
+	}
+
+	// 5. Invalid credits rejected before write.
+	err = w.SetTrackLayer(ctx, nikesID, "user", metadata.TrackLayer{
+		Credits: metadata.Set([]credits.Entry{
+			{ArtistID: frankID, Role: credits.RolePrimary, Position: 0},
+			{ArtistID: andreID, Role: credits.RoleGuest, Position: 1},
+		}),
+	})
+	if !errors.Is(err, metadata.ErrInvalidLayer) || !errors.Is(err, credits.ErrInvalidCredit) {
+		t.Errorf("SetTrackLayer(primary+guest) = %v, want ErrInvalidLayer + ErrInvalidCredit", err)
+	}
+}
+
+func TestWriterArtistGraphOperations(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "cue.db")
+	logger := slog.New(slog.DiscardHandler)
+
+	cueDB, err := database.OpenCue(ctx, dbPath)
+	if err != nil {
+		t.Fatalf("OpenCue() error: %v", err)
+	}
+	defer func() { _ = cueDB.Close() }()
+
+	if err := database.Migrate(ctx, cueDB.Write, dbPath, filepath.Join(tmpDir, "backups"), logger); err != nil {
+		t.Fatalf("Migrate() error: %v", err)
+	}
+
+	w := writer.New(cueDB.Write, database.NewIDGenerator(), metadata.DefaultLayerPriority(), 16)
+	w.Start()
+	defer func() { _ = w.Close() }()
+
+	charlesID, err := w.CreateArtist(ctx, "Charles Thompson", "Thompson, Charles", credits.KindPerson)
+	if err != nil {
+		t.Fatalf("CreateArtist(Charles Thompson) error: %v", err)
+	}
+	frankBlackID, err := w.CreateArtist(ctx, "Frank Black", "", credits.KindUnknown)
+	if err != nil {
+		t.Fatalf("CreateArtist(Frank Black) error: %v", err)
+	}
+	pixiesID, err := w.CreateArtist(ctx, "Pixies", "", credits.KindGroup)
+	if err != nil {
+		t.Fatalf("CreateArtist(Pixies) error: %v", err)
+	}
+
+	if err := w.SetArtistKind(ctx, frankBlackID, credits.KindPersona); err != nil {
+		t.Fatalf("SetArtistKind() error: %v", err)
+	}
+
+	var kind string
+	if err := cueDB.Read.QueryRowContext(ctx, `SELECT kind FROM artists WHERE id = ?`, frankBlackID).Scan(&kind); err != nil {
+		t.Fatalf("query artist kind: %v", err)
+	}
+	if kind != "persona" {
+		t.Errorf("Frank Black kind = %q, want persona", kind)
+	}
+
+	if err := w.UpsertArtistRelation(ctx, charlesID, frankBlackID, credits.RelationPersona); err != nil {
+		t.Fatalf("UpsertArtistRelation(persona) error: %v", err)
+	}
+	// Repeat upsert is idempotent.
+	if err := w.UpsertArtistRelation(ctx, charlesID, frankBlackID, credits.RelationPersona); err != nil {
+		t.Fatalf("repeat UpsertArtistRelation(persona) error: %v", err)
+	}
+	if err := w.UpsertArtistRelation(ctx, charlesID, pixiesID, credits.RelationMember); err != nil {
+		t.Fatalf("UpsertArtistRelation(member) error: %v", err)
+	}
+
+	var relCount int
+	if err := cueDB.Read.QueryRowContext(ctx, `SELECT COUNT(*) FROM artist_relations`).Scan(&relCount); err != nil {
+		t.Fatalf("count artist_relations: %v", err)
+	}
+	if relCount != 2 {
+		t.Errorf("COUNT(artist_relations) = %d, want 2", relCount)
+	}
+
+	if err := w.DeleteArtistRelation(ctx, charlesID, pixiesID, credits.RelationMember); err != nil {
+		t.Fatalf("DeleteArtistRelation() error: %v", err)
+	}
+	if err := cueDB.Read.QueryRowContext(ctx, `SELECT COUNT(*) FROM artist_relations`).Scan(&relCount); err != nil {
+		t.Fatalf("count artist_relations after delete: %v", err)
+	}
+	if relCount != 1 {
+		t.Errorf("COUNT(artist_relations) after delete = %d, want 1", relCount)
+	}
+
+	// Reject self-relation, invalid kind, invalid relation.
+	if err := w.UpsertArtistRelation(ctx, charlesID, charlesID, credits.RelationMember); !errors.Is(err, credits.ErrInvalidRelation) {
+		t.Errorf("self relation error = %v, want ErrInvalidRelation", err)
+	}
+	if err := w.UpsertArtistRelation(ctx, charlesID, pixiesID, credits.RelationType("friend")); !errors.Is(err, credits.ErrInvalidRelation) {
+		t.Errorf("invalid relation error = %v, want ErrInvalidRelation", err)
+	}
+	if err := w.SetArtistKind(ctx, charlesID, credits.ArtistKind("label")); !errors.Is(err, credits.ErrInvalidArtist) {
+		t.Errorf("invalid kind error = %v, want ErrInvalidArtist", err)
 	}
 }
