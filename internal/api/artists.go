@@ -49,12 +49,16 @@ type ArtistStore interface {
 
 // SQLArtistStore reads artists and derived discographies from cue.db's Read pool.
 type SQLArtistStore struct {
+	db      *sql.DB
 	queries *sqlcgen.Queries
 }
 
 // NewSQLArtistStore constructs a read-only SQLArtistStore backed by cue.db's Read pool.
 func NewSQLArtistStore(readDB *sql.DB) *SQLArtistStore {
-	return &SQLArtistStore{queries: sqlcgen.New(readDB)}
+	return &SQLArtistStore{
+		db:      readDB,
+		queries: sqlcgen.New(readDB),
+	}
 }
 
 // ListArtists returns all artists ordered by sort_name, name, and ID.
@@ -77,7 +81,15 @@ func (s *SQLArtistStore) ListArtists(ctx context.Context) ([]ArtistItem, error) 
 
 // GetArtist returns an artist's profile, graph relations, primary discography, and appears_on albums.
 func (s *SQLArtistStore) GetArtist(ctx context.Context, id string) (ArtistDetail, error) {
-	artist, err := s.queries.GetArtistByID(ctx, id)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return ArtistDetail{}, fmt.Errorf("begin read tx for artist %q: %w", id, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	q := s.queries.WithTx(tx)
+
+	artist, err := q.GetArtistByID(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ArtistDetail{}, ErrArtistNotFound
 	}
@@ -85,7 +97,7 @@ func (s *SQLArtistStore) GetArtist(ctx context.Context, id string) (ArtistDetail
 		return ArtistDetail{}, fmt.Errorf("get artist %q: %w", id, err)
 	}
 
-	relRows, err := s.queries.ListArtistRelations(ctx, id)
+	relRows, err := q.ListArtistRelations(ctx, id)
 	if err != nil {
 		return ArtistDetail{}, fmt.Errorf("list relations for artist %q: %w", id, err)
 	}
@@ -100,15 +112,15 @@ func (s *SQLArtistStore) GetArtist(ctx context.Context, id string) (ArtistDetail
 		}
 	}
 
-	albums, err := s.queries.ListAlbumsForArtist(ctx, id)
+	albums, err := q.ListAlbumsForArtist(ctx, id)
 	if err != nil {
 		return ArtistDetail{}, fmt.Errorf("list albums for artist %q: %w", id, err)
 	}
-	trackRows, err := s.queries.ListAlbumTracksForArtist(ctx, id)
+	trackRows, err := q.ListAlbumTracksForArtist(ctx, id)
 	if err != nil {
 		return ArtistDetail{}, fmt.Errorf("list album tracks for artist %q: %w", id, err)
 	}
-	creditRows, err := s.queries.ListTrackCreditsForArtistAlbums(ctx, id)
+	creditRows, err := q.ListTrackCreditsForArtistAlbums(ctx, id)
 	if err != nil {
 		return ArtistDetail{}, fmt.Errorf("list track credits for artist %q: %w", id, err)
 	}

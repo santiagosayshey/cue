@@ -54,27 +54,39 @@ type AlbumStore interface {
 
 // SQLAlbumStore reads materialized albums, tracks, and track credits from cue.db's Read pool.
 type SQLAlbumStore struct {
+	db      *sql.DB
 	queries *sqlcgen.Queries
 }
 
 // NewSQLAlbumStore constructs a read-only SQLAlbumStore backed by cue.db's Read pool.
 func NewSQLAlbumStore(readDB *sql.DB) *SQLAlbumStore {
-	return &SQLAlbumStore{queries: sqlcgen.New(readDB)}
+	return &SQLAlbumStore{
+		db:      readDB,
+		queries: sqlcgen.New(readDB),
+	}
 }
 
 // ListAlbums returns all albums ordered by title and ID, with derived artists and ordered tracks attached.
 func (s *SQLAlbumStore) ListAlbums(ctx context.Context) ([]AlbumItem, error) {
-	albums, err := s.queries.ListAlbums(ctx)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("begin read tx for albums: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	q := s.queries.WithTx(tx)
+
+	albums, err := q.ListAlbums(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list albums: %w", err)
 	}
 
-	tracks, err := s.queries.ListAlbumTracks(ctx)
+	tracks, err := q.ListAlbumTracks(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list album tracks: %w", err)
 	}
 
-	creditRows, err := s.queries.ListAllTrackCreditsWithArtists(ctx)
+	creditRows, err := q.ListAllTrackCreditsWithArtists(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list album track credits: %w", err)
 	}

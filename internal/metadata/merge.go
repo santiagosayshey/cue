@@ -136,13 +136,14 @@ func MergeSongWithFallback(layers map[string]SongLayer, priority []string, fallb
 }
 
 // MergeTrack resolves track fields across layers ordered from highest to lowest priority.
+// Optional clearable fields (Genres, Credits) resolve strictly from layers.
 func MergeTrack(layers map[string]TrackLayer, priority []string) ResolvedTrack {
 	return MergeTrackWithFallback(layers, priority, "", 1, 0)
 }
 
 // MergeTrackWithFallback resolves track fields across layers and falls back to the provided
 // required identity fields only when no layer in priority sets them.
-// Optional fields (Genres) always resolve strictly from layers.
+// Optional clearable fields (Genres, Credits) always resolve strictly from layers.
 func MergeTrackWithFallback(
 	layers map[string]TrackLayer,
 	priority []string,

@@ -336,14 +336,29 @@ func TestParseFileTagCredits(t *testing.T) {
 		{
 			name: "never split ampersand comma slash or embedded ft/feat words",
 			tags: map[string][]string{
-				"ARTISTS": {"Simon & Garfunkel", "Earth, Wind & Fire", "AC/DC", "Daft Punk", "The Features"},
+				"ARTISTS": {"Simon & Garfunkel", "Earth, Wind & Fire", "Tyler, The Creator", "AC/DC", "Daft Punk", "The Features"},
 			},
 			want: []credits.RawCredit{
 				{ArtistName: "Simon & Garfunkel", Role: credits.RolePrimary, Position: 0},
 				{ArtistName: "Earth, Wind & Fire", Role: credits.RolePrimary, Position: 1},
-				{ArtistName: "AC/DC", Role: credits.RolePrimary, Position: 2},
-				{ArtistName: "Daft Punk", Role: credits.RolePrimary, Position: 3},
-				{ArtistName: "The Features", Role: credits.RolePrimary, Position: 4},
+				{ArtistName: "Tyler, The Creator", Role: credits.RolePrimary, Position: 2},
+				{ArtistName: "AC/DC", Role: credits.RolePrimary, Position: 3},
+				{ArtistName: "Daft Punk", Role: credits.RolePrimary, Position: 4},
+				{ArtistName: "The Features", Role: credits.RolePrimary, Position: 5},
+			},
+		},
+		{
+			name: "trim trailing comma or semicolon only when inline feature stripped",
+			tags: map[string][]string{
+				"ARTISTS": {"Artist A, feat. Artist B", "Artist C; ft. Artist D", "Tyler, The Creator, feat. Frank Ocean"},
+			},
+			want: []credits.RawCredit{
+				{ArtistName: "Artist A", Role: credits.RolePrimary, Position: 0},
+				{ArtistName: "Artist C", Role: credits.RolePrimary, Position: 1},
+				{ArtistName: "Tyler, The Creator", Role: credits.RolePrimary, Position: 2},
+				{ArtistName: "Artist B", Role: credits.RoleFeatured, Position: 3},
+				{ArtistName: "Artist D", Role: credits.RoleFeatured, Position: 4},
+				{ArtistName: "Frank Ocean", Role: credits.RoleFeatured, Position: 5},
 			},
 		},
 		{

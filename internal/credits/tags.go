@@ -115,6 +115,7 @@ func splitArtistFeatures(raw string) (string, []string) {
 
 	var featured []string
 	var mainBuilder strings.Builder
+	strippedInline := false
 	i := 0
 	for i < len(s) {
 		if s[i] == '(' || s[i] == '[' {
@@ -127,6 +128,7 @@ func splitArtistFeatures(raw string) (string, []string) {
 		if i > 0 && isSpaceByte(s[i-1]) {
 			if feat, ok := extractInlineFeature(s[i:]); ok {
 				featured = append(featured, feat...)
+				strippedInline = true
 				break
 			}
 		}
@@ -135,6 +137,11 @@ func splitArtistFeatures(raw string) (string, []string) {
 	}
 
 	main := cleanArtistFragment(mainBuilder.String())
+	if strippedInline {
+		main = strings.TrimRightFunc(main, func(r rune) bool {
+			return r == ',' || r == ';' || unicode.IsSpace(r)
+		})
+	}
 	return main, featured
 }
 
